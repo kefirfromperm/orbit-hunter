@@ -1,0 +1,52 @@
+// Units: AU, solar masses, years. In these units G = 4π².
+export const G = 4 * Math.PI * Math.PI;
+
+/** N material points with mutual Newtonian gravity, integrated with symplectic Euler. */
+export class NBody {
+  readonly n: number;
+  readonly mass: Float64Array;
+  /** Interleaved x, y, z. */
+  readonly pos: Float64Array;
+  readonly vel: Float64Array;
+  private readonly acc: Float64Array;
+
+  constructor(mass: ArrayLike<number>, pos: ArrayLike<number>, vel: ArrayLike<number>) {
+    this.n = mass.length;
+    this.mass = Float64Array.from(mass);
+    this.pos = Float64Array.from(pos);
+    this.vel = Float64Array.from(vel);
+    this.acc = new Float64Array(3 * this.n);
+  }
+
+  /** One symplectic (semi-implicit) Euler step: v += a(x)·dt, then x += v·dt. */
+  step(dt: number): void {
+    this.computeAccelerations();
+    const { pos, vel, acc } = this;
+    for (let k = 0; k < pos.length; k++) {
+      vel[k] += acc[k] * dt;
+      pos[k] += vel[k] * dt;
+    }
+  }
+
+  private computeAccelerations(): void {
+    const { n, mass, pos, acc } = this;
+    acc.fill(0);
+    for (let i = 0; i < n; i++) {
+      const i3 = 3 * i;
+      const xi = pos[i3], yi = pos[i3 + 1], zi = pos[i3 + 2];
+      const gmi = G * mass[i];
+      let axi = 0, ayi = 0, azi = 0;
+      for (let j = i + 1; j < n; j++) {
+        const j3 = 3 * j;
+        const dx = pos[j3] - xi, dy = pos[j3 + 1] - yi, dz = pos[j3 + 2] - zi;
+        const r2 = dx * dx + dy * dy + dz * dz;
+        const invR3 = 1 / (r2 * Math.sqrt(r2));
+        const fi = G * mass[j] * invR3;
+        const fj = gmi * invR3;
+        axi += dx * fi; ayi += dy * fi; azi += dz * fi;
+        acc[j3] -= dx * fj; acc[j3 + 1] -= dy * fj; acc[j3 + 2] -= dz * fj;
+      }
+      acc[i3] += axi; acc[i3 + 1] += ayi; acc[i3 + 2] += azi;
+    }
+  }
+}
