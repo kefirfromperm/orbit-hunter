@@ -4,9 +4,8 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "watch": "vite build --watch"
   },
   "dependencies": {
     "three": "^0.187.0"
