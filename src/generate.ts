@@ -11,8 +11,6 @@ export interface Body {
   /** Physical radius, used only for drawing. */
   radius: number;
   color: number;
-  /** Camera distance to use when this body is selected. */
-  viewDistance: number;
   pos: Vec;
   vel: Vec;
 }
@@ -23,10 +21,12 @@ export interface StarSystem {
   dt: number;
   outermostPlanetPeriod: number;
   outermostPlanetDistance: number;
+  innermostPlanetDistance: number;
+  starMass: number;
 }
 
 /** Real time covered by one integration step: one frame at 60 fps. */
-const STEP_SECONDS = 1 / 60;
+export const STEP_SECONDS = 1 / 60;
 /** The outermost (slowest) planet takes at least this many real seconds per orbit. */
 const MIN_SECONDS_PER_OUTER_ORBIT = 3600;
 /** Every orbit is resolved by at least this many steps, or symplectic Euler drifts. */
@@ -166,7 +166,6 @@ export function generateSystem(rng: () => number = Math.random): StarSystem {
     mass: m,
     radius: starRadius(m),
     color: m < 0.8 ? STAR_COLORS[0] : m < 1.2 ? STAR_COLORS[1] : STAR_COLORS[2],
-    viewDistance: 30 * starRadius(m),
     pos: [0, 0, 0],
     vel: [0, 0, 0],
   }));
@@ -187,7 +186,6 @@ export function generateSystem(rng: () => number = Math.random): StarSystem {
     for (const [star, sign] of [[a, b.mass / starMass], [b, -a.mass / starMass]] as const) {
       star.pos = orbit.pos.map((x) => x * sign) as Vec;
       star.vel = orbit.vel.map((x) => x * sign) as Vec;
-      star.viewDistance = 4 * separation;
     }
     binaryPeriod = period(separation, starMass);
     // Holman & Wiegert (1999) critical radius for circumbinary orbits, circular binary.
@@ -211,7 +209,6 @@ export function generateSystem(rng: () => number = Math.random): StarSystem {
         mass,
         radius,
         color: pick(giant ? GIANT_COLORS : ROCKY_COLORS),
-        viewDistance: 40 * radius,
         pos: [0, 0, 0],
         vel: [0, 0, 0],
       },
@@ -261,12 +258,10 @@ export function generateSystem(rng: () => number = Math.random): StarSystem {
         mass: moonMass,
         radius: moonRadius,
         color: pick(MOON_COLORS),
-        viewDistance: 40 * moonRadius,
         ...circularOrbit(moonDistance, subsystemMass + moonMass, degrees(rand(0, 2))),
       });
       subsystemMass += moonMass;
       prevMoonMass = moonMass;
-      planet.viewDistance = 3 * moonDistance;
     }
     centre(subsystem);
 
@@ -282,5 +277,7 @@ export function generateSystem(rng: () => number = Math.random): StarSystem {
     dt,
     outermostPlanetPeriod: period(outermost.distance, starMass),
     outermostPlanetDistance: outermost.distance,
+    innermostPlanetDistance: innermost.distance,
+    starMass,
   };
 }

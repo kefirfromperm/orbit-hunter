@@ -1,6 +1,30 @@
 // Units: AU, solar masses, years. In these units G = 4π².
 export const G = 4 * Math.PI * Math.PI;
 
+/**
+ * Gravitational acceleration, written to out, of a massless test particle at (x, y, z) from the
+ * bodies with the given masses whose positions are interleaved in pos, starting at offset.
+ */
+export function accelerationAt(
+  mass: Float64Array,
+  pos: Float64Array,
+  offset: number,
+  x: number,
+  y: number,
+  z: number,
+  out: Float64Array,
+): void {
+  let ax = 0, ay = 0, az = 0;
+  for (let j = 0; j < mass.length; j++) {
+    const j3 = offset + 3 * j;
+    const dx = pos[j3] - x, dy = pos[j3 + 1] - y, dz = pos[j3 + 2] - z;
+    const r2 = dx * dx + dy * dy + dz * dz;
+    const f = (G * mass[j]) / (r2 * Math.sqrt(r2));
+    ax += dx * f; ay += dy * f; az += dz * f;
+  }
+  out[0] = ax; out[1] = ay; out[2] = az;
+}
+
 /** N material points with mutual Newtonian gravity, integrated with symplectic Euler. */
 export class NBody {
   readonly n: number;

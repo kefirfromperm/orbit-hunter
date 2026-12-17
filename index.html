@@ -7,9 +7,27 @@
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
       canvas { display: block; }
+      #hud {
+        position: fixed; top: 12px; left: 12px; margin: 0;
+        color: #cfe3ff; font: 13px/1.5 ui-monospace, monospace; white-space: pre;
+        pointer-events: none;
+      }
+      #hud .coast { color: #4fd1ff; }
+      #hud .burn { color: #ff9a3c; }
+      #crosshair {
+        position: fixed; left: 50%; top: 50%; width: 24px; height: 24px;
+        transform: translate(-50%, -50%); pointer-events: none;
+      }
+      #crosshair::before, #crosshair::after {
+        content: ''; position: absolute; background: rgba(207, 227, 255, 0.7);
+      }
+      #crosshair::before { left: 11px; top: 0; width: 2px; height: 24px; }
+      #crosshair::after { top: 11px; left: 0; width: 24px; height: 2px; }
     </style>
   </head>
   <body>
+    <div id="crosshair"></div>
+    <pre id="hud"></pre>
     <script src="dist/main.js"></script>
   </body>
 </html>
