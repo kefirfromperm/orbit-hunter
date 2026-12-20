@@ -9,6 +9,8 @@ export class Ephemeris {
   readonly mass: Float64Array;
   /** Positions of all bodies at each step, interleaved x, y, z; a ring of length steps. */
   readonly positions: Float64Array;
+  /** Velocities of all bodies at the current step, interleaved x, y, z. */
+  readonly velocity: Float64Array;
 
   private readonly sim: NBody;
   private readonly dt: number;
@@ -23,6 +25,7 @@ export class Ephemeris {
     this.mass = sim.mass;
     this.stride = sim.pos.length;
     this.positions = new Float64Array(length * this.stride);
+    this.velocity = Float64Array.from(sim.vel);
     this.positions.set(sim.pos, 0);
     for (let k = 1; k < length; k++) {
       sim.step(dt);
@@ -37,6 +40,12 @@ export class Ephemeris {
 
   /** Moves now one step forward. */
   advance(): void {
+    // Symplectic Euler moves every body by its new velocity times dt, so the step's displacement
+    // gives the velocity at the next step exactly.
+    const now = this.offset(0), next = this.offset(1);
+    for (let k = 0; k < this.stride; k++) {
+      this.velocity[k] = (this.positions[next + k] - this.positions[now + k]) / this.dt;
+    }
     const freed = this.head;
     this.head = (this.head + 1) % this.length;
     this.sim.step(this.dt);

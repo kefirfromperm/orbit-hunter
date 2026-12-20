@@ -74,3 +74,26 @@ export class NBody {
     }
   }
 }
+
+/**
+ * Periapsis and apoapsis distances, from the central body's centre, of a massless particle moving
+ * under the gravity of that one body alone (the two-body problem), given the particle's position
+ * r and velocity v relative to it and the body's gravitational parameter mu = G·M. apoapsis is
+ * Infinity when the orbit is not an ellipse (parabola or hyperbola: the particle escapes).
+ */
+export function apsides(
+  mu: number,
+  rx: number, ry: number, rz: number,
+  vx: number, vy: number, vz: number,
+): { periapsis: number; apoapsis: number } {
+  const r = Math.hypot(rx, ry, rz);
+  const energy = (vx * vx + vy * vy + vz * vz) / 2 - mu / r;
+  // Specific angular momentum h = r × v.
+  const hx = ry * vz - rz * vy, hy = rz * vx - rx * vz, hz = rx * vy - ry * vx;
+  const h2 = hx * hx + hy * hy + hz * hz;
+  const e = Math.sqrt(Math.max(0, 1 + (2 * energy * h2) / (mu * mu)));
+  // h² / (mu (1 + e)) holds for every conic, also where a = -mu / 2ε is infinite or negative.
+  const periapsis = h2 / (mu * (1 + e));
+  const apoapsis = energy < 0 ? (-mu / (2 * energy)) * (1 + e) : Infinity;
+  return { periapsis, apoapsis };
+}

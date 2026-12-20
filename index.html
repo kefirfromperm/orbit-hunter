@@ -23,6 +23,23 @@
       }
       #crosshair::before { left: 11px; top: 0; width: 2px; height: 24px; }
       #crosshair::after { top: 11px; left: 0; width: 24px; height: 2px; }
+      .monitor {
+        position: fixed; box-sizing: border-box; pointer-events: none;
+        outline: 1px solid rgba(207, 227, 255, 0.5);
+      }
+      .monitor span {
+        position: absolute; left: 5px; top: 3px;
+        color: #cfe3ff; font: 11px ui-monospace, monospace; text-transform: uppercase; opacity: 0.8;
+      }
+      .label {
+        position: fixed; left: 0; top: 0; pointer-events: none; white-space: pre;
+        font: 11px/13px ui-monospace, monospace; color: rgba(207, 227, 255, 0.7);
+        text-shadow: 0 0 3px #000, 0 0 3px #000;
+      }
+      .label b { font-weight: 600; }
+      .label.star b { color: #ffd98a; }
+      .label.planet b { color: #e4efff; }
+      .label.moon b { color: #b4bccb; }
     </style>
   </head>
   <body>

@@ -1,4 +1,5 @@
 import { G } from './physics';
+import { Namer } from './names';
 
 // Units: AU, solar masses, years.
 
@@ -7,6 +8,7 @@ type Vec = [number, number, number];
 
 export interface Body {
   kind: Kind;
+  name: string;
   mass: number;
   /** Physical radius, used only for drawing. */
   radius: number;
@@ -157,12 +159,15 @@ interface PlanetPlan {
  */
 export function generateSystem(rng: () => number = Math.random): StarSystem {
   random = rng;
+  const namer = new Namer(rng);
 
   // Stars.
   const starMasses = Array.from({ length: randInt(1, 2) }, () => rand(0.5, 1.5));
   const starMass = starMasses.reduce((s, m) => s + m, 0);
-  const stars: Body[] = starMasses.map((m) => ({
+  const starNames = namer.stars(starMasses.length);
+  const stars: Body[] = starMasses.map((m, k) => ({
     kind: 'star',
+    name: starNames[k],
     mass: m,
     radius: starRadius(m),
     color: m < 0.8 ? STAR_COLORS[0] : m < 1.2 ? STAR_COLORS[1] : STAR_COLORS[2],
@@ -206,6 +211,7 @@ export function generateSystem(rng: () => number = Math.random): StarSystem {
     planets.push({
       body: {
         kind: 'planet',
+        name: namer.planet(),
         mass,
         radius,
         color: pick(giant ? GIANT_COLORS : ROCKY_COLORS),
@@ -255,6 +261,7 @@ export function generateSystem(rng: () => number = Math.random): StarSystem {
       if (moonDistance > maxMoonDistance) break;
       subsystem.push({
         kind: 'moon',
+        name: namer.moon(),
         mass: moonMass,
         radius: moonRadius,
         color: pick(MOON_COLORS),
