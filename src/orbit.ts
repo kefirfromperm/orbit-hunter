@@ -1,11 +1,11 @@
 import type { Body } from './generate';
 import type { Future } from './guidance';
 import { accelerationAt, apsides, G } from './physics';
-import { ORBIT_ALTITUDE, STEP_SECONDS } from './reach';
+import { ORBIT_ALTITUDE, orbitRadius, orbitWay, STEP_SECONDS } from './reach';
 
 /**
  * The last part of the guidance: from anywhere on a bound path near a planet into a circular orbit
- * ORBIT_ALTITUDE above its surface, flown by a person. The engine only fires flat out, and one
+ * of orbitRadius, flown by a person. The engine only fires flat out, and one
  * frame of it moves the far side of a low orbit by hundreds of kilometres, so there is no steering
  * to the orbit in one go. Instead the ship coasts, and makes short burns planned well ahead:
  * - a trim changes the periapsis to the orbit's altitude;
@@ -27,9 +27,10 @@ import { ORBIT_ALTITUDE, STEP_SECONDS } from './reach';
 
 /**
  * That is what it aims for, but an orbit higher up will do when it is easier to get: the periapsis
- * may be this much lower, or this fraction of the target's radius higher.
+ * may be lower, down to half of ORBIT_ALTITUDE or this fraction of the altitude, or higher by this fraction of the
+ * target's radius.
  */
-const LOW = 0.5 * ORBIT_ALTITUDE;
+const LOW_FRACTION = 0.35;
 const HIGH = 0.12;
 /** Once round, this much higher will do. */
 const HIGHEST = 0.6;
@@ -65,6 +66,12 @@ const LAST_TRIM = 25;
 const QUIET = 12;
 /** Getting away from the target this many radii from it, the ship is lost to it: it has to fly there again. */
 const LOST = 6;
+/**
+ * Where the main engine does the insertion, the thrusters do the burns that take them no longer than this, real
+ * seconds, nor than this fraction of the period of the orbit there: a frame of theirs matters much less.
+ */
+const LONGEST_PUSH = 8;
+const PUSH_PERIOD = 0.15;
 /** Steps ahead for which the free fall is kept, to tell what the engine did since. */
 const MEMORY = 64;
 
@@ -155,8 +162,9 @@ export class OrbitInsertion {
   private radius = 0;
   /** The most the orbit's farthest point may be out, times its nearest. */
   private round = ROUND;
-  /** The distance from the target's centre to aim for. */
+  /** The distance from the target's centre to aim for, and the least that will do. */
   private orbit = 0;
+  private lowest = 0;
   private step = 0;
   private future!: Future;
   /** Velocities in free fall from the last update on, and the step of that. */
@@ -165,9 +173,33 @@ export class OrbitInsertion {
   private readonly gravity = new Float64Array(3);
   private readonly mass: Float64Array;
 
-  /** thrust: the acceleration, AU/year², of the main engine or, with thrusters, of those. */
-  constructor(private readonly bodies: Body[], private readonly thrust: number, private readonly dt: number, private readonly thrusters = false) {
+  /** Whether the burn is, or the next one is to be, with the thrusters, and the acceleration of it. */
+  thrusters = false;
+  private thrust = 0;
+
+  /**
+   * engine, push: the accelerations, AU/year², of the main engine and the thrusters; light: whether the target is
+   * too light for the main engine, and the thrusters do it all.
+   */
+  constructor(private readonly bodies: Body[], private readonly engine: number, private readonly push: number, private readonly dt: number, private readonly light = false) {
+    this.use(light);
     this.mass = Float64Array.from(bodies, (b) => b.mass);
+  }
+
+  private use(thrusters: boolean): void {
+    this.thrusters = thrusters;
+    this.thrust = thrusters ? this.push : this.engine;
+    if (!thrusters) this.sign = 1;
+  }
+
+  /** Whether the thrusters are quick enough for the burn just planned. */
+  private gentle(rel: Relative, next: Periapsis | null): boolean {
+    const { burn } = this;
+    if (!burn) return true;
+    const period = (2 * Math.PI * Math.sqrt(rel.distance ** 3 / this.mu)) / this.dt;
+    if (burn.steps > Math.min(LONGEST_PUSH * STEPS_PER_SECOND, PUSH_PERIOD * period)) return false;
+    // All of it before the ship hits the ground.
+    return !next || next.distance >= this.radius + SAFE || burn.start + burn.steps - this.step < 0.9 * next.k;
   }
 
   /** hill: the target's Hill radius; step: now; engine: whether the engine fires; distance: from the target. */
@@ -178,9 +210,11 @@ export class OrbitInsertion {
     this.radius = this.bodies[target].radius;
     const tides = ((this.radius + ORBIT_ALTITUDE) / hill) ** 3;
     this.round = ROUND + TIDES * tides;
-    this.orbit = this.radius * (1 + TIDE_LIFT * tides) + ORBIT_ALTITUDE;
-    this.farthest = Math.max(LOST * this.radius, this.thrusters ? 2 * distance : 0);
+    this.orbit = orbitRadius(this.radius, hill) + TIDE_LIFT * tides * this.radius;
+    this.lowest = this.radius + Math.max(ORBIT_ALTITUDE / 2, LOW_FRACTION * (this.orbit - this.radius));
+    this.farthest = Math.max(LOST * this.radius, this.light ? 2 * distance : 0);
     this.burn = null;
+    this.use(this.light);
     this.retry = 0;
     this.survey = 0;
     this.step = 0;
@@ -202,6 +236,8 @@ export class OrbitInsertion {
     this.change = Infinity;
 
     const { orbit } = this;
+    // Out of the target's hold no plan is good any more.
+    if (!this.light && rel.climb > 0 && rel.distance > this.farthest && (rel.apoapsis === Infinity || rel.distance > HELD * this.hill)) return 'lost';
     if (this.burn) {
       const { burn } = this;
       this.point(burn.direction, axis);
@@ -237,19 +273,21 @@ export class OrbitInsertion {
     if (step < this.quiet) return 'flying';
 
     const next = this.periapsis(now, rel);
-    if (this.thrusters && rel.distance > FAR * this.radius && this.strays(next, rel)) {
+    if (this.light && rel.distance > FAR * this.radius && this.strays(next, rel)) {
       if (rel.distance > this.farthest) return 'lost';
       if (step < this.retry && this.retry - step < WAIT) return 'flying';
       if (this.planTransfer(now, axis)) return 'flying';
       this.retry = step + WAIT / 2;
       if (!next) return 'flying';
     }
-    if (!next) {
+    // On its way out of the target's hold it would not come back as planned.
+    if (!next || (!this.light && rel.climb > 0 && rel.apoapsis > Math.max(HELD * this.hill, 1.5 * rel.distance))) {
       if (rel.distance > this.farthest) return 'lost';
+      this.use(this.light);
       this.planCapture(now, axis);
       return 'flying';
     }
-    const low = next.distance < this.radius + ORBIT_ALTITUDE - LOW, high = next.distance > orbit + HIGH * this.radius;
+    const low = next.distance < this.lowest, high = next.distance > orbit + HIGH * this.radius;
     if (!low && next.distance < orbit + HIGHEST * this.radius && rel.apoapsis < 1.1 * this.round * next.distance && step >= this.survey) {
       if (this.stays(now, rel)) return 'arrived';
       this.survey = step + WAIT;
@@ -258,7 +296,13 @@ export class OrbitInsertion {
     if (low || high) {
       // Looking for a burn takes a while; when there was none a moment ago, there is none now.
       if (step < this.retry && this.retry - step < WAIT) return 'flying';
-      const found = this.planTrim(now, rel, next, axis);
+      this.use(true);
+      let found = this.planTrim(now, rel, next, axis);
+      if (!this.light && (found === 'none' || !this.gentle(rel, next))) {
+        this.burn = null;
+        this.use(false);
+        found = this.planTrim(now, rel, next, axis);
+      }
       if (found === 'burn') return 'flying';
       this.retry = step + WAIT;
       // Wait while there is time for another burn and the turn after it. When not, higher up than
@@ -268,7 +312,14 @@ export class OrbitInsertion {
         return 'flying';
       }
     }
+    this.use(true);
     this.planInsertion(next, rel, axis);
+    // Without a burn yet, by the engine: the aim is for that.
+    if (!this.light && !(this.burn && this.gentle(rel, null))) {
+      this.burn = null;
+      this.use(false);
+      this.planInsertion(next, rel, axis);
+    }
     return 'flying';
   }
 
@@ -305,7 +356,7 @@ export class OrbitInsertion {
       const d = this.radius + this.height(state);
       nearest = Math.min(nearest, d);
       farthest = Math.max(farthest, d);
-      if (d < this.radius + ORBIT_ALTITUDE - LOW || farthest > this.round * nearest) return false;
+      if (d < this.lowest || farthest > this.round * nearest) return false;
     }
     return true;
   }
@@ -352,11 +403,11 @@ export class OrbitInsertion {
   private planTransfer(now: State, axis: ArrayLike<number>): boolean {
     const perStep = this.thrust * this.dt, { orbit, future, target } = this;
     const parent = this.bodies[target].parent;
-    // Retrograde, against the target's own motion around what it orbits: tides upset that the least.
     const P = future.positions, V = future.velocity, o = future.offset(0) + 3 * target;
     const from = (A: Float64Array, a: number, b: number) => [0, 1, 2].map((k) => A[a + k] - (parent === null ? 0 : A[b + k]));
     const away = from(P, o, future.offset(0) + 3 * (parent ?? 0));
-    const spin = cross(from(V, 3 * target, 3 * (parent ?? 0)), away);
+    const around = cross(away, from(V, 3 * target, 3 * (parent ?? 0)));
+    const spin = combine(around, orbitWay(this.radius, this.hill), around, 0);
     let best: { direction: Vec; centre: number; gain: number } | null = null, least = Infinity;
     const distance = this.relative(now).distance;
     for (const f of COASTS) {
@@ -521,7 +572,7 @@ export class OrbitInsertion {
       const c = Math.max(-1, Math.min(1, (speed * speed + gain * gain - goal * goal) / (2 * speed * gain)));
       direction = unit(combine(back, c, this.sideways(next.at, axis), Math.sqrt(1 - c * c)));
     }
-    if (this.thrusters) {
+    if (this.light) {
       // The speed at which the farthest point is as far as the target holds the ship.
       const far = Math.max(HELD * this.hill, 1.5 * distance);
       const held = Math.sqrt((2 * this.mu * far) / (distance * (distance + far)));
@@ -580,7 +631,7 @@ export class OrbitInsertion {
       const probe = 0.005 * speed;
       const slopes = [forward, outward].map(
         (d) => heightAfter(combine(d, probe, d, 0)) - heightAfter(combine(d, -probe, d, 0)));
-      const along = unit(combine(forward, slopes[0], outward, slopes[1]));
+      let along = unit(combine(forward, slopes[0], outward, slopes[1]));
       const burnFor = (s: number): { d: Vec; gain: number } => {
         const gain = Math.max(min, Math.abs(s));
         const across = Math.sqrt(Math.max(0, gain * gain - s * s));
@@ -610,11 +661,18 @@ export class OrbitInsertion {
         return s1;
       };
       let s = solve(orbit);
+      // Not at the price of an orbit that leaves the target's hold.
+      const { d: way, gain: size } = burnFor(s);
+      const { apoapsis } = this.relative({ k: at.k, pos: at.pos, vel: combine(at.vel, 1, way, size) });
+      if (!crashing && apoapsis > Math.max(HELD * this.hill, there.distance) && apoapsis > 1.2 * there.apoapsis) {
+        along = forward;
+        s = solve(orbit);
+      }
       // How far off the pilot may well end up.
       const e = 0.01 * speed;
       const slope = Math.abs(height(s + e) - height(s - e)) / (2 * e);
       const error = slope * (PILOT_STEPS * perStep * Math.max(0.2, Math.abs(s) / burnFor(s).gain) + PILOT_ANGLE * burnFor(s).gain);
-      const margin = Math.max(0, error - LOW);
+      const margin = Math.max(0, error - (orbit - this.lowest));
       if (margin > 0) s = solve(orbit + margin);
       if (!crashing && Math.abs(next.distance - orbit - margin) < error) return 'wait';
       const { d, gain } = burnFor(s);
@@ -623,7 +681,7 @@ export class OrbitInsertion {
       if (!crashing && (centre > next.k || soonest > next.k) && !atApoapsis) return 'none';
       if (soonest <= centre + 1 || pass === 2 || crashing && pass === 1) {
         this.setBurn(d, crashing ? Math.min(centre, 0.8 * next.k) : centre, gain, axis);
-        if (this.thrusters && raise) this.burn!.raise = Math.min(orbit + margin, this.radius + 2 * ORBIT_ALTITUDE + margin);
+        if (this.thrusters && raise) this.burn!.raise = orbit + margin;
         return 'burn';
       }
       centre = soonest + 1;

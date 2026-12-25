@@ -5,9 +5,10 @@ import { G } from './physics';
 import { pushAcceleration, STEP_SECONDS } from './reach';
 
 /**
- * The last part of the guidance to an alien base: from a rough stop near it to APPROACH_DISTANCE
- * from it, flown by a person with the maneuvering thrusters, which push the ship forward and
- * backward along its main axis; the main engine is far too strong for that.
+ * The last part of the guidance to an alien base: from a rough stop near it, or from an orbit around the
+ * body the base orbits, to DISTANCE from it, flown by a person. The maneuvering thrusters push the ship
+ * forward and backward along its main axis; the main engine, which only pushes forward, takes the burns
+ * that would keep the thrusters long, as from a low orbit, if they are long enough to time by hand.
  *
  * It leads to a point on the base's own orbit, ahead of the base or behind it. A ship moving along
  * there orbits as the base does, so it keeps its distance by itself and the pilot is free to shoot.
@@ -34,12 +35,19 @@ const STAY = 8;
 const LEAVE = 1.4;
 
 /** Time to settle on a direction beyond the turn itself, s. */
-const SETTLE = 1;
+const SETTLE = 1.5;
+/** During a burn the aim moves only this far from the axis, radians: farther, the pilot would stop to turn. */
+const HOLD = 0.06;
+/** With no way to the base from a safe orbit, look again after this long, s. */
+const LOOK_AGAIN = 0.5;
 /** Coasting times tried, s. */
 const COASTS = [4, 6, 8, 10, 13, 16, 20, 25, 31, 38, 47, 58, 72, 90, 120];
 /** The base's orbit is worked out every so many seconds, this many times. */
 const TRACK_STEP = 0.4;
 const TRACK = 400;
+/** The main engine does a burn that would take the thrusters longer than the first, and it no less than the second, s. */
+const ENGINE_FROM = 4;
+const ENGINE_SHORTEST = 0.4;
 /** The ship keeps this many radii from the centre of what the base orbits, and this far from the base, km. */
 const CLEARANCE = 1.12;
 const BASE_CLEARANCE = 400;
@@ -48,14 +56,26 @@ const MISS = 450;
 const LAST_CHANGE = 5;
 /** Falling onto what the base orbits within this time, s, the ship is in danger. */
 const DANGER = 15;
-/** Danger is coming closer to its centre than this many of its radii. */
+/** Danger is coming closer to its centre than this many of its radii, or, from a low orbit, to less than this fraction of the altitude. */
 const FLOOR = 1.05;
+const FLOOR_ALTITUDE = 0.5;
+/** Leaving a low orbit, the ship has this long to climb to where it is to keep, s. */
+const CLIMB = 3;
 /** The safe orbit is entered a little faster than a circular one, to rise from there. */
 const RISE = 1.05;
+/** Ways out of danger: how steeply up, radians, and how many ways round. */
+const ESCAPE_CLIMBS = [0, 0.4, 0.9];
+const ESCAPE_WAYS = 8;
+/** A burn by the main engine and one by the thrusters may take at most these fractions of the period of the orbit there: the ship moves on meanwhile. */
+const MOST_BURN = 0.1;
+const MOST_PUSH = 0.25;
+/** An escape may take this much longer than planned, s. */
+const ESCAPE_LATE = 5;
 /** Burns shorter than this are not worth it, s. */
 const SHORTEST = 0.12;
-/** Farther from the base than this many times where the approach began, the ship has to fly there again. */
+/** Farther from the base than this many times where the approach began, or the radius of its orbit, the ship has to fly there again. */
 const LOST = 4;
+const LOST_ORBITS = 4;
 
 type Vec = [number, number, number];
 const map = (f: (k: number) => number): Vec => [f(0), f(1), f(2)];
@@ -64,8 +84,11 @@ const length = (a: ArrayLike<number>) => Math.hypot(a[0], a[1], a[2]);
 const minus = (a: Vec, b: Vec): Vec => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const cross = (a: Vec, b: Vec): Vec =>
   [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-/** The angle from the main axis, either end of it, to d. */
-const turnTo = (axis: ArrayLike<number>, d: Vec) => Math.acos(Math.min(1, Math.abs(dot(axis, d)) / (length(d) || 1)));
+/** The angle from the main axis to d: from its forward end only for the main engine, else from either. */
+const turnTo = (axis: ArrayLike<number>, d: Vec, engine: boolean) => {
+  const cos = dot(axis, d) / (length(d) || 1);
+  return Math.acos(Math.max(-1, Math.min(1, engine ? cos : Math.abs(cos))));
+};
 
 interface State { p: Vec; v: Vec }
 
@@ -77,12 +100,14 @@ interface Plan {
   side: number;
   /** The velocity the first burn leads to, as last worked out. */
   after: Vec;
-  /** How long the first burn should take, s. */
+  /** How long the first burn should take, s, and whether the main engine does it, and the second. */
   burn: number;
+  engine: boolean;
+  engine2: boolean;
   /** When the second burn should be over at the latest. */
   end: number;
-  /** Not to the point but only into a safe orbit, to plan from there. */
-  escape: boolean;
+  /** Not to the point but only into a safe orbit, to plan from there: turned from the way round it goes and up by these angles, see circular. */
+  escape: { angle: number; climb: number } | null;
 }
 
 /** From this close to the base, km, and with no more speed relative to it than so many seconds of push, the approach can begin. */
@@ -101,7 +126,9 @@ export class Approach {
   aim: Vec = [0, 0, 1];
   /** Which way the thrusters should push along it: forward 1, backward -1, or 0. */
   push: -1 | 0 | 1 = 0;
-  /** Real seconds until they should start, or stop when pushing. */
+  /** Whether the main engine should fire instead. */
+  fire = false;
+  /** Real seconds until that should start, or stop when under way. */
   change = Infinity;
   /** Whether the ship is about to hit what the base orbits. */
   danger = false;
@@ -118,6 +145,8 @@ export class Approach {
   private sign: -1 | 1 = 1;
   private readonly second: number;
   private readonly acceleration: number;
+  /** The main engine's. */
+  private readonly thrust: number;
 
   private mu = 0;
   private radius = 0;
@@ -134,6 +163,22 @@ export class Approach {
   constructor(private readonly bodies: Body[], thrust: number, dt: number) {
     this.second = dt / STEP_SECONDS;
     this.acceleration = pushAcceleration(thrust, dt) * KM_PER_AU * this.second ** 2;
+    this.thrust = thrust * KM_PER_AU * this.second ** 2;
+  }
+
+  /** Whether it is flying a plan. */
+  get busy(): boolean {
+    return this.plan !== null;
+  }
+
+  /** Whether the main engine should do a burn that changes the velocity by size. */
+  private strong(size: number): boolean {
+    return size > ENGINE_FROM * this.acceleration && size > ENGINE_SHORTEST * this.thrust;
+  }
+
+  /** The acceleration of a burn by the main engine, or the thrusters. */
+  private power(engine: boolean): number {
+    return engine ? this.thrust : this.acceleration;
   }
 
   /** distance: from the base now, AU. */
@@ -141,18 +186,18 @@ export class Approach {
     this.target = target;
     this.plan = null;
     this.there = false;
-    this.push = 0;
+    this.stop();
     this.quiet = 0;
-    this.farthest = LOST * Math.max(distance * KM_PER_AU, 5 * FARTHEST);
+    this.farthest = Math.max(LOST * Math.max(Math.min(distance * KM_PER_AU, BEGIN), 5 * FARTHEST), 1.5 * distance * KM_PER_AU);
   }
 
   /**
    * Updates aim, push, change and left for the ship at the absolute step, with its main axis along
-   * axis and its thrusters pushing along that by pushing (-1, 0 or 1) now.
+   * axis, its main engine firing or not, and its thrusters pushing along that by pushing (-1, 0 or 1) now.
    */
-  update(future: Future, pos: ArrayLike<number>, vel: ArrayLike<number>, step: number, axis: ArrayLike<number>, pushing: number): ApproachOutcome {
+  update(future: Future, pos: ArrayLike<number>, vel: ArrayLike<number>, step: number, axis: ArrayLike<number>, engine: boolean, pushing: number): ApproachOutcome {
     this.look(future);
-    const { acceleration } = this;
+    const acceleration = pushing * this.acceleration + (engine ? this.thrust : 0);
     const parent = this.bodies[this.target].parent!, o = future.offset(0) + 3 * parent;
     const speedUnit = KM_PER_AU * this.second;
     const now: State = {
@@ -161,20 +206,20 @@ export class Approach {
     };
     const clock = step * STEP_SECONDS;
     const distance = length(minus(now.p, this.base.p));
-    if (distance > this.farthest) return 'lost';
+    if (distance > Math.max(this.farthest, LOST_ORBITS * length(this.base.p))) return 'lost';
 
-    // What the pilot is told now, happens after REACTION; until then the thrusters go on as they are.
+    // What the pilot is told now, happens after REACTION; until then the engines go on as they are.
     const next = this.coast(now, REACTION).end;
     for (let k = 0; k < 3; k++) {
-      next.v[k] += pushing * acceleration * axis[k] * REACTION;
-      next.p[k] += (pushing * acceleration * axis[k] * REACTION ** 2) / 2;
+      next.v[k] += acceleration * axis[k] * REACTION;
+      next.p[k] += (acceleration * axis[k] * REACTION ** 2) / 2;
     }
 
-    // Falling: into a circular orbit, if there is time for that, or it is up to the main engine.
+    // Falling: into a circular orbit.
     this.danger = false;
-    if (!this.safe(next, clock, axis)) {
-      if (!this.plan?.escape) this.plan = this.escape(next, clock, axis);
-      this.danger = !this.saves(this.plan, next, clock);
+    if (!this.safe(next, clock)) {
+      if (!this.plan?.escape || !this.burning) this.plan = this.escape(next, clock, axis);
+      this.danger = !this.burning && !this.saves(this.plan, next, clock);
     }
     const { plan } = this;
     if (plan) {
@@ -183,7 +228,7 @@ export class Approach {
       this.plan = null;
       this.quiet = clock + REACTION + 0.1;
     }
-    this.push = 0;
+    this.stop();
     this.change = Infinity;
     if (clock < this.quiet) return this.there ? 'arrived' : 'flying';
 
@@ -198,40 +243,52 @@ export class Approach {
       return 'arrived';
     }
     this.plan = this.makePlan(next, clock, axis);
+    // In a safe orbit, a better moment will come.
+    if (!this.plan && this.lasts(next) && this.coast(next, DANGER, REACTION).closest > Math.min(BASE_CLEARANCE, 0.5 * this.chord)) {
+      this.quiet = clock + LOOK_AGAIN;
+      this.left = Infinity;
+      this.aim = map((k) => (this.base.p[k] - now.p[k]) / distance);
+      return 'flying';
+    }
+    this.plan ??= this.escape(next, clock, axis);
     this.follow(this.plan, next, clock, axis);
     return 'flying';
   }
 
   /** Follows the plan from next, where the ship is REACTION after clock. Returns whether it is finished, or no good any more. */
   private follow(plan: Plan, next: State, clock: number, axis: ArrayLike<number>): boolean {
-    const t = clock + REACTION, { acceleration } = this;
+    const t = clock + REACTION;
     const togo = plan.arrival - t;
     this.left = plan.escape ? Infinity : Math.max(0, togo);
     if (plan.stage === 'first') {
+      const acceleration = this.power(plan.engine);
       const wait = Math.max(0, plan.start - t);
-      const at = wait > 0 ? this.coast(next, wait).end : next;
-      const need = plan.escape ? minus(this.circular(at), at.v) : this.needed(at, t + wait - clock, togo - wait, plan.side, plan.after)
+      // As if at once, in the middle of what is left of the burn: the direction hardly changes then as it goes on.
+      const middle = wait + Math.max(0, Math.min(plan.burn, this.burning ? this.change : Infinity, togo - wait)) / 2;
+      const at = middle > 0 ? this.coast(next, middle).end : next;
+      const need = plan.escape ? minus(this.circular(at, plan.escape.angle, plan.escape.climb), at.v) : this.needed(at, t + middle - clock, togo - middle, plan.side, plan.after)
         ?? minus(plan.after, at.v);
       plan.after = map((k) => at.v[k] + need[k]);
       const size = length(need);
       if (wait > 0) {
-        this.point(need, axis);
-        this.push = 0;
+        this.point(need, axis, plan.engine);
+        this.stop();
         this.change = wait;
         return false;
       }
-      if (this.push === 0) this.point(need, axis);
+      if (!this.burning) this.point(need, axis, plan.engine);
       const along = dot(need, this.aim) * this.sign;
       // What is left has to get less as the burn goes on; else the plan runs away from the ship.
-      if (along / acceleration > plan.burn - (t - plan.start) + 1 + 0.25 * plan.burn) return true;
-      if (along > (plan.escape ? 0.2 : SHORTEST / 4) * acceleration && togo > 0) {
+      const late = plan.escape ? ESCAPE_LATE : 1 + 0.25 * plan.burn;
+      if (along / acceleration > plan.burn - (t - plan.start) + late) return true;
+      if (along > (plan.escape && !plan.engine ? 0.2 : SHORTEST / 4) * acceleration && togo > 0) {
         // Small leftovers point anywhere: keep the direction for them.
-        if (size > 0.8 * acceleration && !plan.escape) this.point(need, axis, this.sign);
-        this.push = this.sign;
+        if (size > 0.8 * acceleration || plan.engine) this.correct(need, axis, plan.engine);
+        this.go(plan.engine);
         this.change = along / acceleration;
         return false;
       }
-      this.push = 0;
+      this.stop();
       if (plan.escape) return true;
       plan.stage = 'coast';
     }
@@ -239,40 +296,69 @@ export class Approach {
       const { end } = this.coast(next, Math.max(0, togo));
       const goal = this.goal(plan.arrival - clock, plan.side);
       const need = minus(goal.v, end.v);
-      const burn = length(need) / acceleration;
-      this.push = 0;
+      if (!plan.engine2 || length(need) < ENGINE_SHORTEST * this.thrust / 2) plan.engine2 = this.strong(length(need));
+      const burn = length(need) / this.power(plan.engine2);
+      this.stop();
       this.change = Math.max(0, togo - burn / 2);
       if (togo > burn / 2) {
         if (length(minus(goal.p, end.p)) > MISS && this.change > LAST_CHANGE) return true;
-        this.point(need, axis);
-        return false;
+        this.point(need, axis, plan.engine2);
+        // No time to turn for it: something else, as long as there is time for that.
+        return this.change > 1 && turnTo(axis, need, plan.engine2) / TURN_RATE > this.change + 0.5;
       }
-      this.point(need, axis);
+      this.point(need, axis, plan.engine2);
       plan.stage = 'second';
       plan.end = clock + 1.3 * burn + 1.5;
     }
+    const acceleration = this.power(plan.engine2);
     const need = minus(this.goal(REACTION, plan.side).v, next.v);
     const along = dot(need, this.aim) * this.sign;
     if (along <= (SHORTEST / 4) * acceleration || clock > plan.end) return true;
-    if (length(need) > 0.8 * acceleration) this.point(need, axis, this.sign);
-    this.push = this.sign;
+    if (length(need) > 0.8 * acceleration || plan.engine2) this.correct(need, axis, plan.engine2);
+    this.go(plan.engine2);
     this.change = along / acceleration;
     return false;
   }
 
-  /** Points the end of the main axis that is nearer, or the one for sign, along need. */
-  private point(need: Vec, axis: ArrayLike<number>, sign?: -1 | 1): void {
+  /** The next burn is with the thrusters, that way along the main axis, or 0 for the main engine. */
+  get next(): -1 | 0 | 1 {
+    const { plan } = this;
+    return !plan || (plan.stage === 'first' ? plan.engine : plan.engine2) ? 0 : this.sign;
+  }
+
+  private get burning(): boolean {
+    return this.fire || this.push !== 0;
+  }
+
+  /** The main engine is to fire, or the thrusters to push. */
+  private go(engine: boolean): void {
+    this.fire = engine;
+    this.push = engine ? 0 : this.sign;
+  }
+
+  private stop(): void {
+    this.fire = false;
+    this.push = 0;
+  }
+
+  /** Points along need during a burn. */
+  private correct(need: Vec, axis: ArrayLike<number>, engine: boolean): void {
+    if (turnTo(axis, need, engine) > HOLD) return;
+    this.point(need, axis, engine, this.sign);
+  }
+
+  /** Points the end of the main axis that is nearer, or the one for sign, along need; for the main engine the forward one. */
+  private point(need: Vec, axis: ArrayLike<number>, engine: boolean, sign?: -1 | 1): void {
     const size = length(need);
     if (size === 0) return;
     // While turning, no change of mind about which end.
     const cos = dot(need, axis) / size;
-    this.sign = sign ?? (Math.abs(cos) < 0.2 ? this.sign : cos >= 0 ? 1 : -1);
+    this.sign = engine ? 1 : sign ?? (Math.abs(cos) < 0.2 ? this.sign : cos >= 0 ? 1 : -1);
     this.aim = map((k) => (this.sign * need[k]) / size);
   }
 
-  /** The soonest arrival the pilot has the time to turn for. */
-  private makePlan(next: State, clock: number, axis: ArrayLike<number>): Plan {
-    const { acceleration } = this;
+  /** The soonest arrival the pilot has the time to turn for, if any. */
+  private makePlan(next: State, clock: number, axis: ArrayLike<number>): Plan | null {
     let best: Plan | null = null, bestTime = Infinity;
     for (const side of [1, -1]) {
       let guess: Vec | undefined;
@@ -284,41 +370,49 @@ export class Approach {
           const at = this.coast(next, wait).end;
           const need = this.needed(at, REACTION + wait, coast, side, guess);
           if (!need) break;
-          const first = length(need) / acceleration;
+          const engine = this.strong(length(need)), first = length(need) / this.power(engine);
           const v = map((k) => at.v[k] + need[k]);
           guess = v;
-          const soonest = turnTo(axis, need) / TURN_RATE + SETTLE + first / 2;
+          const soonest = turnTo(axis, need, engine) / TURN_RATE + SETTLE + first / 2;
           if (soonest > wait + 0.2) {
             wait = soonest + 0.1;
             continue;
           }
           const path = this.coast({ p: at.p, v }, coast);
           const stop = minus(this.goal(REACTION + wait + coast, side).v, path.end.v);
-          const second = length(stop) / acceleration;
-          const between = turnTo(map((k) => need[k] / length(need)), stop) / TURN_RATE + SETTLE;
+          const engine2 = this.strong(length(stop)), second = length(stop) / this.power(engine2);
+          const ahead = engine || dot(axis, need) >= 0 ? 1 : -1;
+          const between = turnTo(map((k) => (ahead * need[k]) / length(need)), stop, engine2) / TURN_RATE + SETTLE;
           const time = wait + coast + second / 2;
+          const most = (d: number, strong: boolean) => (strong ? MOST_BURN : MOST_PUSH) * 2 * Math.PI * Math.sqrt(d ** 3 / this.mu);
+          if (first > most(length(at.p), engine) || second > most(length(path.end.p), engine2)) break;
           if ((first + second) / 2 + between < coast && first < coast && time < bestTime &&
-            this.flies(next, wait, coast, need, stop)) {
+            this.flies(next, wait, coast, need, stop, first, second)) {
             bestTime = time;
-            best = { stage: 'first', start: clock + REACTION + wait - first / 2, arrival: clock + REACTION + wait + coast, side, after: v, burn: first, end: 0, escape: false };
+            best = { stage: 'first', start: clock + REACTION + wait - first / 2, arrival: clock + REACTION + wait + coast, side, after: v, burn: first, engine, engine2, end: 0, escape: null };
           }
           break;
         }
       }
     }
-    if (best) return best;
-    return this.escape(next, clock, axis);
+    return best;
+  }
+
+  /** Whether the ship, falling freely, stays up for a whole orbit. */
+  private lasts(next: State): boolean {
+    const r = length(next.p), energy = dot(next.v, next.v) / 2 - this.mu / r;
+    if (energy >= 0) return false;
+    const a = -this.mu / (2 * energy), period = 2 * Math.PI * Math.sqrt(a ** 3 / this.mu);
+    return this.coast(next, Math.min(period, 120), 0).lowest > this.floor(next, FLOOR);
   }
 
   /**
    * Whether a plan keeps clear of everything, with its burns as long as they really are: the middle
-   * of the first, need, after wait, that of the second, stop, coast later.
+   * of the first, need, after wait, that of the second, stop, coast later. They take first and second seconds.
    */
-  private flies(next: State, wait: number, coast: number, need: Vec, stop: Vec): boolean {
-    const { acceleration } = this;
-    const first = length(need) / acceleration, second = length(stop) / acceleration;
-    const floor = Math.min(CLEARANCE * this.radius, 0.97 * length(next.p));
-    const apart = Math.min(BASE_CLEARANCE, 0.5 * this.chord);
+  private flies(next: State, wait: number, coast: number, need: Vec, stop: Vec, first: number, second: number): boolean {
+    const floor = this.floor(next, CLEARANCE);
+    const apart = Math.min(BASE_CLEARANCE, 0.5 * this.chord, 0.7 * length(minus(next.p, this.base.p)));
     let state = next, t = REACTION;
     const legs: [number, Vec | undefined][] = [
       [wait - first / 2, undefined],
@@ -331,50 +425,98 @@ export class Approach {
       if (seconds < 0.01) continue;
       const leg = this.coast(state, seconds, t, push);
       // Before the first burn nothing can be done about it.
-      if (leg.lowest < floor || (i > 0 && leg.closest < apart)) return false;
+      if (leg.lowest < floor || (i > 0 && (leg.falling < CLEARANCE * this.radius || leg.closest < apart))) return false;
       state = leg.end;
       t += seconds;
     }
     return true;
   }
 
-  /** No way there from here: into a circular orbit first. */
+  /**
+   * No way there from here: into a circular orbit first, the way the ship already goes round. When that is not
+   * safe or takes long, any velocity will do that keeps the ship up, to plan from there: steeper, or another way round.
+   */
   private escape(next: State, clock: number, axis: ArrayLike<number>): Plan {
-    const need = minus(this.circular(next), next.v);
-    const start = clock + REACTION + turnTo(axis, need) / TURN_RATE + SETTLE / 2;
-    return { stage: 'first', start, arrival: start + 60, side: 1, after: next.v, burn: length(need) / this.acceleration, end: 0, escape: true };
+    let best: Plan | null = null, bestCost = Infinity;
+    for (const climb of ESCAPE_CLIMBS) {
+      for (let n = 0; n < ESCAPE_WAYS; n++) {
+        for (const engine of [false, true]) {
+          let wait = SETTLE, plan: Plan | null = null, cost = 0;
+          for (let pass = 0; pass < 5; pass++) {
+            const at = this.coast(next, wait).end, angle = (2 * Math.PI * n) / ESCAPE_WAYS;
+            const after = this.circular(at, angle, climb), need = minus(after, at.v), size = length(need);
+            const burn = size / this.power(engine), start = clock + REACTION + Math.max(0, wait - burn / 2);
+            plan = { stage: 'first', start, arrival: start + 60, side: 1, after, burn, engine, engine2: false, end: 0, escape: { angle, climb } };
+            // An engine too strong or too weak for the burn only if nothing else helps.
+            cost = wait + burn + (engine === this.strong(size) ? 0 : 30) + 20 * climb + 10 * (1 - Math.cos((2 * Math.PI * n) / ESCAPE_WAYS));
+            const soonest = turnTo(axis, need, engine) / TURN_RATE + SETTLE / 2 + burn / 2;
+            // The direction goes round while the ship turns: it may never catch up.
+            cost += 10 * Math.max(0, soonest - wait - 0.3);
+            if (Math.abs(soonest - wait) < 0.1) break;
+            wait = soonest;
+          }
+          const lowest = this.lowest(plan!, next, clock);
+          if (lowest < this.floor(next, FLOOR)) cost += 1000 - (100 * lowest) / this.radius;
+          // No turning back and forth between two about as good.
+          const old = this.plan?.escape;
+          if (old && old.climb === climb && old.angle === plan!.escape!.angle && this.plan!.engine === engine) cost -= 3;
+          if (cost < bestCost) {
+            bestCost = cost;
+            best = plan;
+          }
+        }
+      }
+    }
+    return best!;
   }
 
-  /** Whether the ship stays above what the base orbits for DANGER, the burn under way or planned included. */
-  private safe(next: State, clock: number, axis: ArrayLike<number>): boolean {
-    const { plan, push, acceleration } = this, floor = FLOOR * this.radius;
-    const low = (from: State) => this.coast(from, DANGER, 0).lowest > floor;
-    if (push !== 0 && Number.isFinite(this.change)) {
-      return low({ p: next.p, v: map((k) => next.v[k] + push * acceleration * axis[k] * this.change) });
-    }
-    const wait = plan?.stage === 'first' ? plan.start - clock - REACTION : Infinity;
-    if (!plan || wait > DANGER) return low(next);
+  /** How low the ship may come: radii from the centre, but from a low orbit a fraction of its altitude there. */
+  private floor(from: State, radii: number): number {
+    const { radius } = this;
+    return radius + Math.min((radii - 1) * radius, FLOOR_ALTITUDE * Math.max(0, length(from.p) - radius));
+  }
+
+  /** Whether the ship stays above what the base orbits for DANGER, or to its arrival if that is sooner, the burn under way or planned included. */
+  private safe(next: State, clock: number): boolean {
+    const { plan } = this, floor = this.floor(next, FLOOR), t = clock + REACTION;
+    const low = (from: State, seconds: number) => this.coast(from, Math.min(DANGER, Math.max(0.1, seconds)), 0).lowest > floor;
+    if (!plan) return low(next, DANGER);
+    if (plan.stage === 'second') return low({ p: next.p, v: this.goal(REACTION, plan.side).v }, DANGER);
+    const togo = plan.escape ? DANGER : plan.arrival - t;
+    if (plan.stage === 'coast') return low(next, togo);
+    if (this.burning) return low({ p: next.p, v: plan.after }, togo);
     if (plan.escape) return this.saves(plan, next, clock);
+    const wait = plan.start - t;
+    if (wait > DANGER) return low(next, DANGER);
     const way = this.coast(next, Math.max(0.1, wait), 0);
-    return way.lowest > floor && low({ p: way.end.p, v: plan.after });
+    return way.lowest > floor && low({ p: way.end.p, v: plan.after }, togo - wait);
   }
 
   /** Whether an escape works: the ship is still up when its burn begins, and at the middle of it, and then stays so. */
   private saves(plan: Plan, next: State, clock: number): boolean {
-    const wait = Math.max(0.1, plan.start - clock - REACTION);
-    let way = this.coast(next, wait, 0);
-    if (way.lowest < FLOOR * this.radius) return false;
-    const burn = length(minus(this.circular(way.end), way.end.v)) / this.acceleration;
-    way = this.coast(next, wait + burn / 2, 0);
-    return way.lowest > FLOOR * this.radius;
+    return this.lowest(plan, next, clock) > this.floor(next, FLOOR);
   }
 
-  /** The velocity of a circular orbit where the ship is, the way it already goes round, or if it hardly does, the way the base does. */
-  private circular({ p, v }: State): Vec {
-    const speed = RISE * Math.sqrt(this.mu / length(p));
+  /** How low the ship comes with an escape. */
+  private lowest(plan: Plan, next: State, clock: number): number {
+    const wait = Math.max(0.1, plan.start - clock - REACTION);
+    const before = this.coast(next, wait, 0);
+    const burn = length(minus(plan.after, before.end.v)) / this.power(plan.engine);
+    const middle = this.coast(next, wait + burn / 2, 0);
+    return Math.min(middle.lowest, this.coast({ p: middle.end.p, v: plan.after }, DANGER, 0).lowest);
+  }
+
+  /**
+   * The velocity of a circular orbit where the ship is, the way it already goes round, or if it hardly does, the way
+   * the base does; turned from that by an angle, radians, and up by the angle climb.
+   */
+  private circular({ p, v }: State, angle: number, climb: number): Vec {
+    const r = length(p), speed = RISE * Math.sqrt(this.mu / r);
     const own = cross(p, v);
-    const way = cross(length(own) > 0.25 * length(p) * speed ? own : this.normal, p), size = length(way) || 1;
-    return map((k) => (way[k] / size) * speed);
+    const way = cross(length(own) > 0.25 * r * speed ? own : this.normal, p), size = length(way) || 1;
+    const along = map((k) => way[k] / size), up = map((k) => p[k] / r), side = cross(up, along);
+    const level = speed * Math.cos(climb), rise = speed * Math.sin(climb);
+    return map((k) => level * (Math.cos(angle) * along[k] + Math.sin(angle) * side[k]) + rise * up[k]);
   }
 
   /**
@@ -409,11 +551,11 @@ export class Approach {
     return null;
   }
 
-  /** The free fall, or with the thrusters' acceleration push, for seconds. lowest: the least distance from the centre; closest: from the base, if it begins at seconds from now. */
-  private coast(from: State, seconds: number, at?: number, push?: Vec): { end: State; lowest: number; closest: number } {
+  /** The free fall, or with the thrusters' acceleration push, for seconds. lowest: the least distance from the centre; falling: the least while coming down, after CLIMB; closest: from the base, if it begins at seconds from now. */
+  private coast(from: State, seconds: number, at?: number, push?: Vec): { end: State; lowest: number; falling: number; closest: number } {
     const p: Vec = [from.p[0], from.p[1], from.p[2]], v: Vec = [from.v[0], from.v[1], from.v[2]];
     const n = Math.max(2, Math.ceil(Math.abs(seconds) / 0.3)), h = seconds / n;
-    let lowest = Infinity, closest = Infinity;
+    let lowest = Infinity, falling = Infinity, closest = Infinity;
     for (let i = 0; i < n; i++) {
       // Drift, kick, drift.
       for (let k = 0; k < 3; k++) p[k] += (v[k] * h) / 2;
@@ -424,10 +566,11 @@ export class Approach {
       }
       if (at !== undefined) {
         lowest = Math.min(lowest, d);
+        if ((i + 1) * h > CLIMB && dot(p, v) < 0) falling = Math.min(falling, d);
         closest = Math.min(closest, length(minus(p, this.baseAt(at + (i + 1) * h).p)));
       }
     }
-    return { end: { p, v }, lowest, closest };
+    return { end: { p, v }, lowest, falling, closest };
   }
 
   /** Whether the ship, falling freely, stays about where it should be. */

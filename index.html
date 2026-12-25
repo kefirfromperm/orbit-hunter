@@ -75,8 +75,17 @@
       }
       #burn .fill { height: 100%; transform-origin: left; background: #ffd84a; }
       #burn.on .fill { background: #7dff9a; }
+      #order {
+        position: fixed; left: 50%; top: 32px; transform: translateX(-50%); pointer-events: none;
+        padding: 6px 20px; text-align: center; white-space: nowrap;
+        background: rgba(0, 0, 0, 0.6); color: #ffd84a;
+      }
+      #order b { display: block; font-size: 24px; line-height: 28px; letter-spacing: 0.08em; }
+      #order .then { color: #cfe3ff; font-size: 16px; line-height: 20px; }
+      #order.on { color: #7dff9a; }
+      #order.stop { color: #ff6e5a; }
       #warning {
-        position: fixed; left: 50%; top: 38px; transform: translateX(-50%); pointer-events: none;
+        position: fixed; left: 50%; top: 104px; transform: translateX(-50%); pointer-events: none;
         padding: 6px 20px; text-align: center; white-space: nowrap;
         background: rgba(60, 0, 0, 0.75); outline: 1px solid #ff6e5a;
         color: #cfe3ff;
@@ -101,6 +110,7 @@
       </div>
     </div>
     <div id="burn" style="display: none"><div class="fill"></div></div>
+    <div id="order" style="display: none"><b></b><div class="then"></div></div>
     <div id="warning" style="display: none">
       <b>COLLISION WARNING</b>
       <div class="cause"></div>

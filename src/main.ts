@@ -10,7 +10,7 @@ import { EngineSound } from './sound';
 import { PATH_CAPACITY } from './guidance';
 import { engineAcceleration, pushAcceleration, STEP_SECONDS, tooHeavy } from './reach';
 import { surfaceMaterial } from './surface';
-import { aimLasers, Detector, Explosion, impactSprite, inDirectView } from './base';
+import { aimLasers, Detector, Explosion, impactSprite, inTheWay } from './base';
 import type { AlienBase } from './baseDamage';
 import { createBases } from './baseDesigns';
 import { Path, SAMPLE_STEPS, sampleCapacity, sampleStep, type PathStyle } from './trajectory';
@@ -258,14 +258,17 @@ const paths = [coastPath, burnPath, ...bodyPaths];
 
 /**
  * The alien bases. Far off, the detector's circle shows roughly where a base's signal comes from, while no
- * body is in the way. Within BASE_SIGHT the circle goes and the base is located: drawn, labelled and open to selection. While selected it
- * stays so behind other bodies, too, but farther off it is lost, and the guidance to it.
+ * body is in the way. Within BASE_SIGHT the circle goes and the base is located: drawn, labelled and open to selection. Behind
+ * another body nothing shows where it is. If it is selected, the guidance goes on to its orbit all the same, which
+ * is known by then; only beyond BASE_SIGHT that is lost, too.
  */
 interface BaseState {
   /** Its index in the bodies. */
   index: number;
   alien: AlienBase;
   detector: Detector;
+  /** The body it is hidden behind, its index in the bodies, or -1. */
+  behind: number;
   signal: boolean;
   located: boolean;
   destroyed: boolean;
@@ -273,7 +276,7 @@ interface BaseState {
 const bases: BaseState[] = baseIndices.map((index, k) => {
   const detector = new Detector(start.length());
   scene.add(detector.mesh);
-  return { index, alien: alienBases[k], detector, signal: false, located: false, destroyed: false };
+  return { index, alien: alienBases[k], detector, behind: -1, signal: false, located: false, destroyed: false };
 });
 /** The base at an index of the bodies; undefined for other bodies. */
 const baseAt = (i: number): BaseState | undefined => bases[baseIndices.indexOf(i)];
@@ -286,19 +289,31 @@ const explosion = new Explosion();
 scene.add(explosion.group, explosion.light);
 /** The base that is blowing up, or did last. */
 let exploding: BaseState | null = null;
-/** Where the lasers burn into a base, while they do. */
+/** The flash where a pulse of the lasers hits a base. */
 const impact = impactSprite();
+/** The last hit: seconds since then, the base, where on it, relative to its centre, and how large the flash is. */
+const IMPACT_SECONDS = 0.45;
+let impactAge = Infinity, impactBase = 0, impactSize = 0;
+const impactAt = new THREE.Vector3();
 scene.add(impact);
 const victory = document.getElementById('victory')!;
 
 /** Call every frame, seconds long, once the meshes are in place. */
 function updateBases(seconds: number): void {
+  impactAge += seconds;
+  impact.visible = impactAge < IMPACT_SECONDS;
+  if (impact.visible) {
+    impact.position.copy(meshes[impactBase].position).add(impactAt);
+    impact.scale.setScalar(impactSize * (1 - impactAge / IMPACT_SECONDS));
+  }
   for (const base of bases) {
     const { index, alien, detector } = base;
     const at = meshes[index].position, d = at.length();
-    base.signal = !base.destroyed && inDirectView(bodies, index, ship.pos, ephemeris.positions, ephemeris.offset(0));
+    base.behind = inTheWay(bodies, index, ship.pos, ephemeris.positions, ephemeris.offset(0));
+    base.signal = !base.destroyed && base.behind < 0;
     if (selected === index && d >= BASE_SIGHT) select(null);
-    base.located = !base.destroyed && (selected === index || (base.signal && d < BASE_SIGHT));
+    base.located = base.signal && d < BASE_SIGHT;
+    if (selected === index) selectionRing.visible = base.located;
     // Once it is destroyed, its parts fly off through the explosion.
     meshes[index].visible = base.located || (base === exploding && !explosion.over);
     bodyPaths[index].visible = pathsShown && base.located;
@@ -313,8 +328,8 @@ function updateBases(seconds: number): void {
 const toBase = new THREE.Vector3();
 const toBaseFrame = new THREE.Quaternion();
 /**
- * The lasers fire for one step: they heat the part of the nearest base they hit until it breaks off,
- * and overload the energy centre, once they get through to it, until the whole base blows up.
+ * One pulse of the lasers: it breaks out what it hits of the nearest base, or, if it gets through to the
+ * energy centre, blows the whole base up.
  */
 function shootBases(): void {
   const pos = ephemeris.positions, now = ephemeris.offset(0), axis = ship.mainAxis(mainAxis);
@@ -326,7 +341,7 @@ function shootBases(): void {
     const d = toBase.length();
     if (d >= nearest) continue;
     const found = aimLasers(axis, toBase, bodies[base.index].radius);
-    if (!found || !inDirectView(bodies, base.index, ship.pos, pos, now)) continue;
+    if (!found || inTheWay(bodies, base.index, ship.pos, pos, now) >= 0) continue;
     target = base; aim = found; nearest = d;
   }
   if (!target || !aim) return;
@@ -337,16 +352,17 @@ function shootBases(): void {
     toBase.clone().negate().divideScalar(radius).applyQuaternion(toBaseFrame),
     aim.direction.clone().applyQuaternion(toBaseFrame),
   );
-  const hit = alien.shoot(ray, STEP_SECONDS, aim.helped);
+  const hit = alien.shoot(ray, aim.helped);
   if (!hit) return;
-  impact.visible = true;
-  impact.position.copy(aim.direction).multiplyScalar(hit.distance * radius);
-  impact.scale.setScalar(radius * (0.2 + 0.12 * Math.random()));
+  impactAge = 0;
+  impactBase = index;
+  impactSize = 0.9 * radius;
+  impactAt.copy(aim.direction).multiplyScalar(hit.distance * radius).sub(toBase);
   if (hit.broke) sound.explosion(0.35);
   if (!hit.destroyed) return;
   target.destroyed = true;
   exploding = target;
-  impact.visible = false;
+  impactAge = Infinity;
   if (selected === index) select(null);
   alien.blowUp();
   explosion.start(nearest, radius);
@@ -370,7 +386,10 @@ function baseStatus(): string {
   const left = bases.filter((base) => !base.destroyed);
   if (left.length === 0) return '<span class="done">all alien bases destroyed</span>';
   const located = left.find((base) => base.located), signals = left.filter((base) => base.signal).length;
-  const seen = located
+  const hidden = selected === null ? undefined : left.find((base) => base.index === selected && !base.located);
+  const seen = hidden
+    ? `<span class="signal">${bodies[hidden.index].name} is behind ${bodies[hidden.behind]?.name ?? 'a body'}</span>`
+    : located
     ? `<span class="signal">${bodies[located.index].name} located${selected === located.index ? '' : ': click it'}</span>`
     : signals > 0 ? `<span class="signal">${signals} alien signal${signals > 1 ? 's' : ''}, see the red circles</span>` : 'no signal';
   return `${seen}  (${left.length} of ${bases.length} bases left)`;
@@ -469,11 +488,74 @@ function updateBurnBar(steering: boolean): void {
   burnBar.classList.toggle('on', engineOn() || pushOn());
 }
 
+/** What the pilot is to do now, and what comes after that. */
+interface Order {
+  now: string;
+  then: string;
+  /** on: a key is to be held; stop: one is to be released. */
+  look?: 'on' | 'stop';
+}
+
+const ORDERS = {
+  engine: { key: 'Space', held: ' ', what: 'main engine' },
+  forward: { key: 'Ins', held: 'Insert', what: 'thrusters forward' },
+  backward: { key: 'Del', held: 'Delete', what: 'thrusters backward' },
+};
+
+function currentOrder(): Order | null {
+  if (ended || selected === null) return null;
+  const body = bodies[selected], base = baseAt(selected);
+  if (guidance.status === 'arrived') {
+    if (base) {
+      if (!base.located) return { now: `WAIT: ${body.name} IS HIDDEN`, then: 'next: fire when it comes out' };
+      return { now: 'FIRE: ENTER', then: 'aim at the glowing energy centre: every hit on one spot opens a layer', look: 'on' };
+    }
+    // Only what can be seen from here counts.
+    const seen = bases.filter((b) => b.located);
+    const here = seen.find((b) => bodies[b.index].parent === selected);
+    if (here) return { now: `${guidance.orbits ? 'IN ORBIT' : 'ARRIVED'}: CLICK ${bodies[here.index].name}`, then: 'next: fly to the base' };
+    const near = seen.find((b) => bodies[bodies[b.index].parent!].parent === selected);
+    if (near) return { now: `IN ORBIT: CLICK ${bodies[bodies[near.index].parent!].name}`, then: `next: go into orbit around it, ${bodies[near.index].name} is there` };
+    return { now: guidance.orbits ? 'IN ORBIT' : 'ARRIVED', then: 'no base in sight: wait for one to come out, or click a planet in a red circle' };
+  }
+  if (guidance.status === 'failed') return { now: 'WAIT', then: 'searching for a path' };
+  if (guidance.status !== 'ok' && guidance.status !== 'brake' && guidance.status !== 'evade') return null;
+  const angle = offAim(), aligned = angle <= ALIGNED_DEGREES;
+  const next = guidance.next ? ORDERS[guidance.next] : null;
+  const burning = guidance.fire || guidance.push !== 0;
+  const seconds = naturalSeconds(guidance.change) / timeWarp;
+  const time = Number.isFinite(seconds) ? seconds < 60 ? `${seconds.toFixed(seconds < 10 ? 1 : 0)} s` : formatDuration(guidance.change) : null;
+  // A key held that should not be comes first.
+  const wrong = Object.values(ORDERS).find((o) => held.has(o.held) && !(burning && aligned && o === next));
+  const turn = `TURN ${angle.toFixed(0)}° TO THE YELLOW MARKER`;
+  if (wrong) return { now: `RELEASE ${wrong.key.toUpperCase()}`, then: aligned ? 'next: keep on the yellow marker' : `next: turn ${angle.toFixed(0)}° to the yellow marker`, look: 'stop' };
+  if (burning && next) {
+    if (!aligned) return { now: turn, then: `next: hold ${next.key} at once (${next.what})` };
+    return { now: `HOLD ${next.key.toUpperCase()}: ${next.what.toUpperCase()}`, then: time ? `next: release in ${time}` : 'next: release when told', look: 'on' };
+  }
+  const then = next && time ? `next: hold ${next.key} in ${time} (${next.what})` : 'next: wait for the plan';
+  return { now: aligned ? 'WAIT ON THE YELLOW MARKER' : turn, then };
+}
+
+/** The order, under the bar. */
+const orderBox = document.getElementById('order')!;
+const orderNow = orderBox.querySelector('b')!, orderThen = orderBox.querySelector('.then')!;
+function updateOrder(): void {
+  const order = currentOrder();
+  orderBox.style.display = order ? '' : 'none';
+  if (!order) return;
+  orderNow.textContent = order.now;
+  orderThen.textContent = order.then;
+  orderBox.classList.toggle('on', order.look === 'on');
+  orderBox.classList.toggle('stop', order.look === 'stop');
+}
+
 /** Shows the guidance's solution: the marker along the burn direction and the planned path. */
 function updateGuide(): void {
   const steering = !ended && (guidance.status === 'ok' || guidance.status === 'brake' || guidance.status === 'evade');
   aimMarker.visible = steering;
   updateBurnBar(steering);
+  updateOrder();
   aimMarker.material.color.set(engineOn() || pushOn() ? GUIDE_COLOR : TURN_COLOR);
   // Any distance inside the far plane does: the marker keeps its size and is drawn on top.
   const [dx, dy, dz] = guidance.direction;
@@ -608,6 +690,7 @@ function updateLabels(): void {
   const hudRect = corner.getBoundingClientRect();
   occupied.push({ left: hudRect.left, top: hudRect.top, width: hudRect.width, height: hudRect.height });
   if (burnBar.style.display !== 'none') occupied.push(burnBar.getBoundingClientRect());
+  if (orderBox.style.display !== 'none') occupied.push(orderBox.getBoundingClientRect());
   if (warningShown) occupied.push(warning.getBoundingClientRect());
   const panels = occupied.length;
   camera.updateMatrixWorld();
@@ -1194,9 +1277,10 @@ function updatePanel(): void {
   const warp = timeWarp > 1 ? ` at x${timeWarp}` : '';
   const title = `<b class="${body.kind}">${body.name}</b>  ${kind}`;
   const base = baseAt(i);
-  const lines = base ? [
+  const hidden = base !== undefined && !base.located;
+  const lines = hidden ? [title, `<span class="warn">lost from view behind ${bodies[base.behind]?.name ?? 'a body'}</span>`] : base ? [
     title,
-    `hull     ${base.alien.intact} of ${base.alien.total} parts, overload ${(100 * base.alien.overload).toFixed(0)}%`,
+    `hull     ${base.alien.intact} of ${base.alien.total} parts`,
   ] : [
     title,
     `mass     ${formatMass(body.kind, body.mass)}`,
@@ -1207,12 +1291,12 @@ function updatePanel(): void {
   ];
   if (orbiting) lines.push(`orbit    ${formatDuration(orbiting.period)}${warp} around ${orbiting.around}`);
   if (body.kind === 'planet') lines.push(`moons    ${moons}`);
-  lines.push(
+  if (!hidden) lines.push(
     `${base ? 'distance' : 'altitude'} ${formatDistance(Math.max(0, altitude))}`,
     `rel      ${formatSpeed(rel)} km/s`,
   );
-  if (base) lines.push(...baseSpeedLines(r, v));
-  else lines.push(
+  if (base && !hidden) lines.push(...baseSpeedLines(r, v));
+  else if (!base) lines.push(
     `peri     ${formatDistance(Math.max(0, periapsis - body.radius))} up${periapsis < body.radius ? ' <span class="warn">(impact)</span>' : ''}`,
     `apo      ${apoapsis === Infinity ? '∞ (escape)' : `${formatDistance(apoapsis - body.radius)} up`}`,
   );
@@ -1232,11 +1316,15 @@ function updatePanel(): void {
         lines.push(`<span class="warn">no path yet, too fast: brake</span>`);
       } else {
         const goal = orbits ? `near ${body.name}, to go into orbit,` : `at rest near ${body.name}`;
-        lines.push(guidance.phase === 'orbit'
+        lines.push(hidden
+          ? `<span class="guide">going on to its orbit</span>`
+          : guidance.phase === 'orbit'
           ? `<span class="guide">going into orbit</span>`
           : guidance.phase === 'approach'
           ? `<span class="guide">${Number.isFinite(guidance.time)
             ? `approach: 1000 - 2000 km from ${body.name} in ${formatDuration(guidance.time)}${warp}`
+            : guidance.change === Infinity
+            ? 'approach: in a safe orbit, waiting for the way there'
             : 'approach: into a safe orbit first'}</span>`
           : `<span class="guide">${goal} in ${formatDuration(guidance.time)}${warp}</span>`);
         if (guidance.late) lines.push(`<span class="warn">behind the plan: keep the engine on</span>`);
@@ -1253,8 +1341,10 @@ function updatePanel(): void {
           : `<span class="turn">engine off, keep on the yellow marker</span>`);
       }
     } else if (guidance.status === 'arrived') {
-      lines.push(base
-        ? `<span class="fire">arrived: hold Enter, aim at the energy centre</span>`
+      lines.push(hidden
+        ? `<span class="guide">you are on its orbit: wait until it comes out</span>`
+        : base
+        ? `<span class="fire">arrived: fire with Enter at the energy centre</span>`
         : guidance.orbits
         ? `<span class="guide">arrived: you are in orbit</span>`
         : guidance.unstable
@@ -1274,7 +1364,6 @@ renderer.setAnimationLoop(() => {
   if (!ended) {
     const input = readInput();
     const steps = paused ? 0 : timeWarp;
-    if (!paused) impact.visible = false;
     for (let n = 0; n < steps && !ended; n++) {
       relativePositions(beforeStep);
       ship.computeGravity(ephemeris);
@@ -1283,9 +1372,11 @@ renderer.setAnimationLoop(() => {
       // The game is won once the last base goes: nothing can spoil it while that blows up.
       const collision = allDestroyed() ? null : findCollision();
       if (collision) crash(collision);
-      else if (powered() === 'lasers') shootBases();
     }
-    if (lasers.update(!paused && !ended && powered() === 'lasers', STEP_SECONDS)) sound.laser();
+    if (lasers.update(!paused && !ended && powered() === 'lasers', paused ? 0 : STEP_SECONDS)) {
+      sound.laser();
+      shootBases();
+    }
     if (paused) {
       sound.update(false, 0);
     } else if (!ended) {

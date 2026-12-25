@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 
-/** Time from one pulse to the next, seconds. */
-const PULSE_INTERVAL = 0.1;
+/** Time from one pulse to the next, seconds. Every pulse is one hit. */
+const PULSE_INTERVAL = 0.5;
 /** Time constant with which a pulse's flash fades, seconds. */
-const PULSE_FADE = 0.025;
+const PULSE_FADE = 0.09;
 /** A beam's radius and its distance from the main axis (as in docs/spaceship-model), metres. */
 const BEAM_RADIUS = 0.06;
 const BEAM_OFFSET = 4.15;
@@ -36,7 +36,7 @@ const fragmentShader = `
   }`;
 
 /**
- * The four lasers on the wings, as the cockpit sees them. They fire rapid pulses, all four at once.
+ * The four lasers on the wings, as the cockpit sees them. They fire pulses, all four at once.
  * The beams are parallel to the main axis, instant and endless, so every pulse flashes along its
  * whole beam at once, and in perspective the beams run along the diagonals from the corners of the
  * 90 degree view to its very centre, ever thinner. The wings are metres long and bodies are
@@ -47,7 +47,7 @@ export class Lasers {
   readonly mesh: THREE.Mesh;
   private readonly brightness = { value: 0 };
   /** Seconds since the last pulse. */
-  private age = 0;
+  private age = Infinity;
 
   constructor() {
     this.mesh = new THREE.Mesh(
@@ -69,15 +69,14 @@ export class Lasers {
 
   /**
    * Call every frame, seconds of real time long, with whether the lasers fire. Returns whether a
-   * pulse starts in this frame; the first one does as soon as they start firing.
+   * pulse starts in this frame; the first one does as soon as they start firing, if the last is long enough ago.
    */
   update(firing: boolean, seconds: number): boolean {
-    const started = firing && !this.mesh.visible;
-    this.mesh.visible = firing;
-    if (!firing) return false;
-    this.age = started ? 0 : this.age + seconds;
-    const pulse = started || this.age >= PULSE_INTERVAL;
-    if (!started && pulse) this.age -= PULSE_INTERVAL;
+    this.age += seconds;
+    const pulse = firing && this.age >= PULSE_INTERVAL;
+    if (pulse) this.age = 0;
+    // A pulse flashes to its end, though the key was only tapped.
+    this.mesh.visible = this.age < PULSE_INTERVAL;
     this.brightness.value = Math.exp(-this.age / PULSE_FADE);
     return pulse;
   }

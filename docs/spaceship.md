@@ -63,8 +63,19 @@ last part of the way to an alien base, to 1000 - 2000 km from it, and to go into
 planets and moons too light for the main engine: that brings the ship to a stop nearby, the
 thrusters do the rest. `orbitMeans` in `src/reach.ts` tells which bodies can be orbited and how;
 around some moons no low orbit holds, and a few are too light even for the thrusters. The alien
-bases are only around planets and moons that can be orbited.
+bases are only around planets that can be orbited, and around moons of those that can be orbited too.
 With the nose along the motion (Home), Ins raises the far side of the orbit and Del lowers it.
+Around heavier bodies the main engine does the insertion, and the thrusters the short burns after
+that: a moment too long matters much less with them.
+
+The way to a base goes over an orbit around the planet or moon the base orbits. From there, or anywhere
+near the base (`HOP_SECONDS` in `src/guidance.ts`), `src/approach.ts` leads to it: a burn, a coast and
+a burn that stops the ship, each with the thrusters, or with the main engine where they would take too
+long. When there is no way yet, the ship waits in its orbit; when it is coming down, it goes into a
+safe orbit first.
+
+A base behind a planet, a moon or a star is not to be seen at all: no signal, label, distance or speed.
+The guidance to a base already selected goes on to its orbit meanwhile.
 
 | Push | Keys | Nozzles that fire |
 |---|---|---|
@@ -75,7 +86,7 @@ They work together with turning, the autopilot, the main engine and the lasers.
 
 ## Lasers
 
-Hold Enter to fire all four, ten pulses a second. The beams are instant, reach endlessly far and can
+Hold Enter to fire all four, two pulses a second. The beams are instant, reach endlessly far and can
 fire for as long as the pilot likes. The lasers and the main engine cannot work at the same time: while one works, the
 key of the other does nothing until the first is released.
 
@@ -86,7 +97,9 @@ key of the other does nothing until the first is released.
 - Its size and mass play no part in the physics: it is a point that gravity pulls but that pulls
   nothing itself. Touching any body is a crash, and there is no landing gear.
 - Propellant is unlimited.
-- The lasers only harm the alien bases: they shoot parts off, and overload the energy centre.
+- The lasers only harm the alien bases: every pulse is one hit. The first breaks
+  out the outer layer at that spot, the second, if at the same spot, the middle one, and the third sets off the
+  energy centre, like a hydrogen bomb. Where a base is open to its energy centre, one hit is enough.
 - The engine's thrust depends on the star system: twice the gravity of its star or stars at the
   innermost planet's orbit.
 

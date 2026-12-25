@@ -1,5 +1,5 @@
 import { Ephemeris } from './ephemeris';
-import { Guidance, type GuidancePhase, type GuidanceStatus } from './guidance';
+import { Guidance, type GuidancePhase, type GuidanceStatus, type Thrust } from './guidance';
 import type { Body } from './generate';
 import { NBody } from './physics';
 import { predictPath, type Impact } from './predict';
@@ -74,6 +74,7 @@ export interface GuideResult {
   direction: Float64Array;
   fire: boolean;
   push: -1 | 0 | 1;
+  next: Thrust | null;
   change: number;
   late: boolean;
   time: number;
@@ -124,12 +125,12 @@ function guide(ephemeris: Ephemeris, request: GuideRequest): void {
     guidance.select(request.target);
   }
   guidance.update(ephemeris, pos, vel, step, request.axis, request.engine, request.pushing);
-  const { status, phase, orbits, unstable, threat, fire, push, change, late, time, pathCount: count } = guidance;
+  const { status, phase, orbits, unstable, threat, fire, push, next, change, late, time, pathCount: count } = guidance;
   const direction = guidance.direction.slice();
   const points = guidance.path.slice(0, 3 * count);
   const times = guidance.pathTimes.slice(0, count);
   scope.postMessage(
-    { step, pos, selection, status, phase, orbits, unstable, threat, direction, fire, push, change, late, time, points, times, count },
+    { step, pos, selection, status, phase, orbits, unstable, threat, direction, fire, push, next, change, late, time, points, times, count },
     [pos.buffer, direction.buffer, points.buffer, times.buffer],
   );
 }

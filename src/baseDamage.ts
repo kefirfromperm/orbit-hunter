@@ -1,26 +1,24 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
-// How the alien base comes apart. It is made of parts, each a solid of its own. The lasers heat the
-// part they hit first; held on it long enough they break it off, and it drifts away, tumbling and
-// cooling, and leaves a hole to shoot through. Only fire on the energy centre blows the base up: it
-// overloads, shaking off more parts one by one, until it goes off. All in all a base withstands
-// about DESTROY_SECONDS of hits, wherever the first of them land.
+// How the alien base comes apart. It is made of parts, each a solid of its own, in an outer and a middle
+// layer round the energy centre. A hit of the lasers breaks all of the layer it strikes first out at that spot,
+// and the pieces drift away, tumbling and cooling. So the first hit opens the outer layer, the second, if at the same spot,
+// the middle one, and the third gets to the energy centre, which goes off at once. Where the base is open to
+// begin with, a single hit through the window does it.
 //
 // The parts share one geometry. Every vertex knows its part's centre and state, and the shaders move
 // it, so the portrait of the base, which shares geometry and materials, shows the damage too.
 
-/** Seconds of laser fire that break a part off: the first, plus the second times the part's radius. */
-const BREAK_SECONDS = 1;
-const BREAK_SECONDS_PER_RADIUS = 3;
-const MAX_BREAK_SECONDS = 3;
-/** Seconds of hits it takes to destroy a base; of those, at least the second on the energy centre. */
-const DESTROY_SECONDS = 30;
-const MIN_CORE_SECONDS = 5;
-/** While the energy centre is under fire, a part comes off this often, seconds. */
-const SHED_SECONDS = 0.7;
+/** What is hit farther than this from the centre, in base radii, is the outer layer, the rest is the middle one. */
+const OUTER_LAYER = 0.65;
+/** A hit breaks the parts of its layer along the beam, and those with their centres this near, in base radii; it leaves others up to the second glowing. */
+const BLAST_RADIUS = 0.36;
+const SCORCH_RADIUS = 0.55;
+/** Through a hole shot into the base, the beam passing this near the energy centre, in base radii, still sets it off; through a window it has to hit. */
+const CORE_MARGIN = 0.08;
 /** How fast parts drift off, base radii per second: broken off by the lasers, and blown off in the explosion. */
-const DRIFT_SPEED = 0.1;
+const DRIFT_SPEED = 0.25;
 const BLAST_SPEED = 1.6;
 
 /** Shader code that takes a point or a normal of a part to where the part is now. */
@@ -78,12 +76,14 @@ interface Part {
   broken: boolean;
 }
 
-/** What a laser beam hits: how far along it, in base radii, whether a part came off, and whether the energy centre goes off. */
+/** What a laser beam hits: how far along it, in base radii, whether parts came off, and whether the energy centre goes off. */
 export interface Hit {
   distance: number;
   broke: boolean;
   destroyed: boolean;
 }
+
+const layerAt = (point: THREE.Vector3) => (point.length() > OUTER_LAYER ? 'outer' : 'middle');
 
 export class AlienBase {
   /** The hull, of radius 1; the lamps and the energy centre are its children. */
@@ -96,10 +96,6 @@ export class AlienBase {
   private readonly speed = { value: DRIFT_SPEED };
   /** Parts not broken off yet. */
   intact: number;
-  /** Seconds of hits on the parts and on the energy centre, and on the latter since it last shook a part off. */
-  private partSeconds = 0;
-  private coreSeconds = 0;
-  private shedding = 0;
   private throb = 0;
 
   /** Every geometry in hull, none of them indexed, is a part; a lamp belongs to the part nearest to it. */
@@ -143,65 +139,60 @@ export class AlienBase {
     return this.parts.length;
   }
 
-  /** How far the energy centre is overloaded, 0..1: at 1 it goes off. */
-  get overload(): number {
-    return Math.min(1, this.coreSeconds / Math.max(MIN_CORE_SECONDS, DESTROY_SECONDS - this.partSeconds));
-  }
-
   /** Call every frame, seconds long. */
   update(seconds: number): void {
     this.time.value += seconds;
-    // The energy centre swells and throbs, ever faster, as it overloads.
-    const { overload } = this;
-    this.throb += seconds * (3 + 22 * overload);
-    for (const mesh of this.core) mesh.scale.setScalar(1 + overload * (0.35 + 0.15 * Math.sin(this.throb)));
+    this.throb += 3 * seconds;
+    for (const mesh of this.core) mesh.scale.setScalar(1 + 0.05 * Math.sin(this.throb));
   }
 
   /**
-   * The lasers fire for some seconds along a ray in the base's frame, in base radii. The first part in
-   * the way heats up and in the end breaks off; with none in the way the energy centre overloads, unless
-   * it is spared. Returns null for a miss.
+   * One hit of the lasers along a ray in the base's frame, in base radii. It breaks the layer it strikes
+   * first; with nothing in the way the energy centre goes off, unless it is spared. Returns null for a miss.
    */
-  shoot(ray: THREE.Ray, seconds: number, spareCore: boolean): Hit | null {
+  shoot(ray: THREE.Ray, spareCore: boolean): Hit | null {
     const point = new THREE.Vector3(), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
     const positions = this.mesh.geometry.attributes.position as THREE.BufferAttribute;
     const sphere = new THREE.Sphere();
-    const inside = ray.intersectSphere(this.coreSphere, point);
-    let distance = inside ? inside.distanceTo(ray.origin) : Infinity;
-    let hit: Part | null = null;
+    sphere.copy(this.coreSphere);
+    if (this.intact < this.total) sphere.radius += CORE_MARGIN;
+    const inside = ray.intersectSphere(sphere, point);
+    const core = inside ? inside.distanceTo(ray.origin) : Infinity;
+    // Every part along the beam in front of the energy centre, and where it is struck.
+    const struck: { part: Part; distance: number; layer: 'outer' | 'middle' }[] = [];
     for (const part of this.parts) {
       if (part.broken || !ray.intersectsSphere(sphere.set(part.centre, part.radius))) continue;
       const [start, count] = part.hull;
+      let distance = core;
       for (let i = start; i < start + count; i += 3) {
         a.fromBufferAttribute(positions, i);
         b.fromBufferAttribute(positions, i + 1);
         c.fromBufferAttribute(positions, i + 2);
-        if (!ray.intersectTriangle(a, b, c, false, point)) continue;
-        const d = point.distanceTo(ray.origin);
-        if (d < distance) {
-          distance = d;
-          hit = part;
-        }
+        if (ray.intersectTriangle(a, b, c, false, point)) distance = Math.min(distance, point.distanceTo(ray.origin));
+      }
+      if (distance < core) struck.push({ part, distance, layer: layerAt(ray.at(distance, point)) });
+    }
+    if (struck.length === 0) {
+      if (core === Infinity) return null;
+      return { distance: core, broke: false, destroyed: !spareCore };
+    }
+    const first = struck.reduce((x, y) => (y.distance < x.distance ? y : x));
+    const spot = ray.at(first.distance, new THREE.Vector3());
+    const middle = -ray.origin.dot(ray.direction);
+    for (const { part, distance, layer } of struck) {
+      // Not those on the far side, unless the beam gets there first.
+      if (part === first.part || (layer === first.layer && (distance < middle || first.distance >= middle))) this.breakOff(part);
+    }
+    for (const part of this.parts) {
+      if (part.broken || layerAt(part.centre) !== first.layer) continue;
+      const d = part.centre.distanceTo(spot);
+      if (d < BLAST_RADIUS) this.breakOff(part);
+      else if (d < SCORCH_RADIUS) {
+        part.heat = Math.max(part.heat, 0.75);
+        this.writeState(part);
       }
     }
-    if (distance === Infinity) return null;
-    if (!hit) {
-      if (spareCore) return { distance, broke: false, destroyed: false };
-      this.coreSeconds += seconds;
-      this.shedding += seconds;
-      const broke = this.shedding >= SHED_SECONDS && this.intact > 0;
-      if (broke) {
-        this.shedding = 0;
-        const left = this.parts.filter((part) => !part.broken);
-        this.breakOff(left[Math.floor(Math.random() * left.length)]);
-      }
-      return { distance, broke, destroyed: this.overload >= 1 };
-    }
-    this.partSeconds += seconds;
-    hit.heat += seconds / Math.min(MAX_BREAK_SECONDS, BREAK_SECONDS + BREAK_SECONDS_PER_RADIUS * hit.radius);
-    if (hit.heat >= 1) this.breakOff(hit);
-    else this.writeState(hit);
-    return { distance, broke: hit.broken, destroyed: false };
+    return { distance: first.distance, broke: true, destroyed: false };
   }
 
   private breakOff(part: Part): void {

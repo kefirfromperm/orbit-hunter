@@ -1,4 +1,4 @@
-import type { GuidancePhase, GuidanceStatus } from './guidance';
+import type { GuidancePhase, GuidanceStatus, Thrust } from './guidance';
 import type { Impact } from './predict';
 import type { GuideResult, PathResult, Request, Setup } from './worker';
 // Inlined into the bundle: a page opened from disk may not load a worker from a file.
@@ -104,6 +104,7 @@ export class GuidanceClient {
   threat = -1;
   fire = false;
   push: -1 | 0 | 1 = 0;
+  next: Thrust | null = null;
   change = Infinity;
   late = false;
   time = 0;
@@ -142,6 +143,7 @@ export class GuidanceClient {
       this.direction.set(latest.direction);
       this.fire = latest.fire;
       this.push = latest.push;
+      this.next = latest.next;
       this.phase = latest.phase;
       this.orbits = latest.orbits;
       this.unstable = latest.unstable;

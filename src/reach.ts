@@ -3,8 +3,27 @@ import { G } from './physics';
 /** Which bodies a person can put the ship into a low orbit around, and with which engine. */
 
 const KM_PER_AU = 149597870.7;
-/** Altitude of the orbit the guidance leads to, AU: 100 km. */
+/** The least altitude of the orbit the guidance leads to, AU: 100 km. */
 export const ORBIT_ALTITUDE = 100 / KM_PER_AU;
+/**
+ * It is higher by this fraction of the body's radius: a frame of the engine too much brings the other side of a
+ * low orbit down by hundreds of kilometres. But no farther out than this fraction of the Hill radius.
+ */
+const ORBIT_LIFT = 0.08;
+const LIFT_HILL = 0.42;
+/** Within this fraction of the Hill radius the orbit goes round the way everything else does; farther out only the other way holds. */
+const PROGRADE_HILL = 0.3;
+
+/** The radius of the orbit the guidance leads to, around a body whose Hill radius is hill. */
+export function orbitRadius(radius: number, hill: number): number {
+  const low = radius + ORBIT_ALTITUDE;
+  return low + Math.min(ORBIT_LIFT * radius, Math.max(0, LIFT_HILL * hill - low));
+}
+
+/** Which way round it goes: 1 as the body itself goes around what it orbits, and as moons and bases go around it, or -1. */
+export function orbitWay(radius: number, hill: number): 1 | -1 {
+  return orbitRadius(radius, hill) < PROGRADE_HILL * hill ? 1 : -1;
+}
 /** Real time covered by one integration step: one frame at 60 fps. */
 export const STEP_SECONDS = 1 / 60;
 /**

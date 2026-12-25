@@ -7,8 +7,8 @@ import type { Body } from './generate';
 
 const KM_PER_AU = 149597870.7;
 
-/** Whether no body but the one at index target is in the way from the ship, at pos, to it. */
-export function inDirectView(bodies: Body[], target: number, pos: ArrayLike<number>, positions: Float64Array, now: number): boolean {
+/** The index of a body in the way from the ship, at pos, to the one at index target; -1 if that is in direct view. */
+export function inTheWay(bodies: Body[], target: number, pos: ArrayLike<number>, positions: Float64Array, now: number): number {
   const t = now + 3 * target;
   const dx = positions[t] - pos[0], dy = positions[t + 1] - pos[1], dz = positions[t + 2] - pos[2];
   const d2 = dx * dx + dy * dy + dz * dz;
@@ -18,9 +18,9 @@ export function inDirectView(bodies: Body[], target: number, pos: ArrayLike<numb
     const x = positions[p] - pos[0], y = positions[p + 1] - pos[1], z = positions[p + 2] - pos[2];
     // The point of the line of sight nearest to the body's centre.
     const u = THREE.MathUtils.clamp((x * dx + y * dy + z * dz) / d2, 0, 1);
-    if (Math.hypot(x - u * dx, y - u * dy, z - u * dz) < bodies[i].radius) return false;
+    if (Math.hypot(x - u * dx, y - u * dy, z - u * dz) < bodies[i].radius) return i;
   }
-  return true;
+  return -1;
 }
 
 /** Within this distance the lasers' aim is corrected by up to this angle, radians: by hand a finer one is hopeless. */
