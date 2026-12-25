@@ -6,14 +6,24 @@
     <title>Star system</title>
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
-      canvas { display: block; }
-      #hud {
-        position: fixed; top: 12px; left: 12px; margin: 0;
-        color: #cfe3ff; font: 13px/1.5 ui-monospace, monospace; white-space: pre;
-        pointer-events: none;
+      canvas { display: block; cursor: crosshair; }
+      #corner {
+        position: fixed; top: 12px; left: 12px; pointer-events: none;
+        display: flex; flex-direction: column; align-items: flex-start; gap: 14px;
       }
-      #hud .coast { color: #4fd1ff; }
-      #hud .burn { color: #ff9a3c; }
+      #hud { margin: 0; color: #cfe3ff; font: 13px/1.5 ui-monospace, monospace; white-space: pre; }
+      #hud .hint { opacity: 0.6; }
+      #target { display: flex; gap: 10px; align-items: flex-start; }
+      #target .portrait { flex: none; width: 128px; height: 128px; }
+      #target .info { margin: 0; color: #cfe3ff; font: 11px/14px ui-monospace, monospace; white-space: pre; }
+      #target .info b { font-size: 13px; }
+      #target .star { color: #ffd98a; }
+      #target .planet { color: #e4efff; }
+      #target .moon { color: #b4bccb; }
+      #target .guide { color: #7dff9a; }
+      #target .turn { color: #ffd84a; }
+      #target .fire { color: #ff9a3c; font-weight: 600; }
+      #target .warn { color: #ff6e5a; }
       #crosshair {
         position: fixed; left: 50%; top: 50%; width: 24px; height: 24px;
         transform: translate(-50%, -50%); pointer-events: none;
@@ -32,7 +42,7 @@
         color: #cfe3ff; font: 11px ui-monospace, monospace; text-transform: uppercase; opacity: 0.8;
       }
       .label {
-        position: fixed; left: 0; top: 0; pointer-events: none; white-space: pre;
+        position: fixed; left: 0; top: 0; cursor: pointer; white-space: pre;
         font: 11px/13px ui-monospace, monospace; color: rgba(207, 227, 255, 0.7);
         text-shadow: 0 0 3px #000, 0 0 3px #000;
       }
@@ -40,11 +50,53 @@
       .label.star b { color: #ffd98a; }
       .label.planet b { color: #e4efff; }
       .label.moon b { color: #b4bccb; }
+      .label.selected { color: #7dff9a; }
+      #gameover {
+        position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+        padding: 24px 40px; text-align: center; pointer-events: none;
+        background: rgba(0, 0, 0, 0.75); outline: 1px solid rgba(255, 110, 90, 0.6);
+        color: #cfe3ff; font: 14px/1.6 ui-monospace, monospace;
+      }
+      #gameover h1 { margin: 0 0 8px; color: #ff6e5a; font-size: 32px; letter-spacing: 0.2em; }
+      #gameover .hint { opacity: 0.7; }
+      #warning {
+        position: fixed; left: 50%; top: 12px; transform: translateX(-50%); pointer-events: none;
+        padding: 6px 20px; text-align: center; white-space: nowrap;
+        background: rgba(60, 0, 0, 0.75); outline: 1px solid #ff6e5a;
+        color: #cfe3ff; font: 13px/1.5 ui-monospace, monospace;
+      }
+      #warning b { color: #ff6e5a; font-size: 16px; letter-spacing: 0.15em; }
+      #paused {
+        position: fixed; left: 50%; top: 30%; transform: translate(-50%, -50%); pointer-events: none;
+        color: #cfe3ff; font: 14px/1.6 ui-monospace, monospace; text-align: center;
+        text-shadow: 0 0 4px #000, 0 0 4px #000;
+      }
+      #paused h1 { margin: 0; font-size: 32px; letter-spacing: 0.2em; }
+      #paused .hint { opacity: 0.7; }
     </style>
   </head>
   <body>
     <div id="crosshair"></div>
-    <pre id="hud"></pre>
+    <div id="corner">
+      <pre id="hud"></pre>
+      <div id="target" style="display: none">
+        <pre class="info"></pre>
+        <div class="portrait"></div>
+      </div>
+    </div>
+    <div id="warning" style="display: none">
+      <b>COLLISION WARNING</b>
+      <div class="cause"></div>
+    </div>
+    <div id="paused" style="display: none">
+      <h1>PAUSED</h1>
+      <div class="hint">Press P to resume</div>
+    </div>
+    <div id="gameover" style="display: none">
+      <h1>GAME OVER</h1>
+      <div class="cause"></div>
+      <div class="hint">Press Enter to fly again</div>
+    </div>
     <script src="dist/main.js"></script>
   </body>
 </html>

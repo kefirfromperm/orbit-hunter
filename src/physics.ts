@@ -42,6 +42,10 @@ export class NBody {
     this.acc = new Float64Array(3 * this.n);
   }
 
+  static of(bodies: { mass: number; pos: number[]; vel: number[] }[]): NBody {
+    return new NBody(bodies.map((b) => b.mass), bodies.flatMap((b) => b.pos), bodies.flatMap((b) => b.vel));
+  }
+
   /** One symplectic (semi-implicit) Euler step: v += a(x)·dt, then x += v·dt. */
   step(dt: number): void {
     this.computeAccelerations();

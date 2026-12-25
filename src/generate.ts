@@ -10,9 +10,21 @@ export interface Body {
   kind: Kind;
   name: string;
   mass: number;
-  /** Physical radius, used only for drawing. */
+  /** Physical radius: the body is drawn this size, and the ship crashes into it there. */
   radius: number;
   color: number;
+  /** Main colours of a planet besides color, up to MAX_OTHER_COLORS; empty for a body of one colour. */
+  otherColors: number[];
+  /**
+   * Stars: effective (surface) temperature. Planets and moons: equilibrium temperature, that of a
+   * black body at the planet's distance from the star(s) that spreads the heat it gets evenly; K.
+   */
+  temperature: number;
+  /**
+   * Index in the bodies of the planet a moon orbits; null for planets, which orbit the star(s),
+   * and for stars. Every planet and moon is tidally locked: it turns one face to what it orbits.
+   */
+  parent: number | null;
   pos: Vec;
   vel: Vec;
 }
@@ -35,6 +47,9 @@ const MIN_SECONDS_PER_OUTER_ORBIT = 3600;
 const MIN_STEPS_PER_ORBIT = 200;
 
 const SUN_RADIUS = 0.00465047;
+const SUN_TEMPERATURE = 5772;
+/** Equilibrium temperature of a black body 1 AU from the Sun, K. */
+const EQUILIBRIUM_TEMPERATURE_1AU = 278.6;
 const EARTH_RADIUS = 4.26352e-5;
 const EARTH_MASS = 3.00349e-6;
 /** Mean density of moons (Earth's Moon), in solar masses per cubic AU. */
@@ -44,7 +59,7 @@ const RHO_MOON = 5.6e6;
 const SIZE_SPREAD = 4;
 /** Range of the smallest planet radius of a system, in Earth radii (largest planet: ~Jupiter). */
 const MIN_PLANET_RADIUS = [0.4, 2.75];
-/** Planets larger than this, in Earth radii, are drawn in gas-giant colours. */
+/** Planets larger than this, in Earth radii, are gas giants. */
 const GIANT_RADIUS = 2.5;
 /** Range of the smallest moon radius of a planet, as a fraction of the planet's radius. */
 const MIN_MOON_RADIUS_FRACTION = [0.01, 0.04];
@@ -61,19 +76,68 @@ const MOON_MAX_HILL_FRACTION = 0.36;
 const BINARY_CONTACT_MARGIN = 1.05;
 
 const STAR_COLORS = [0xffb46b, 0xfff1d0, 0xdde6ff];
-const ROCKY_COLORS = [0xa0785a, 0xb5b5b5, 0x6b8fb8, 0xc2603a, 0x8a9a6a];
-const GIANT_COLORS = [0xd8b98a, 0xc9a26b, 0x9fc6d8, 0x7c93c9, 0xe0d0b0];
-const MOON_COLORS = [0x9a9a9a, 0xb8b0a0, 0x807870, 0xc8c8c8];
+/** Styles of planet colour: ranges of saturation and lightness (HSL). */
+const COLOR_STYLES: { saturation: [number, number]; lightness: [number, number] }[] = [
+  { saturation: [0.35, 0.6], lightness: [0.74, 0.84] }, // pastel
+  { saturation: [0.4, 0.6], lightness: [0.5, 0.62] }, // strong
+  { saturation: [0.25, 0.45], lightness: [0.32, 0.42] }, // deep
+  { saturation: [0.12, 0.28], lightness: [0.55, 0.7] }, // dusty
+];
+export const MAX_OTHER_COLORS = 3;
+/** How many other main colours a planet has, picked evenly from this list. */
+const OTHER_COLOR_COUNTS = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3];
 
 let random: () => number = Math.random;
 const rand = (a: number, b: number) => a + random() * (b - a);
 const randInt = (a: number, b: number) => Math.floor(rand(a, b + 1));
 const logUniform = (a: number, b: number) => Math.exp(rand(Math.log(a), Math.log(b)));
+/** Whether a body is a gas giant, which has no solid surface but bands of cloud. */
+export const isGiant = (b: Body) => b.kind === 'planet' && b.radius > GIANT_RADIUS * EARTH_RADIUS;
+
 const pick = <T>(items: T[]) => items[Math.floor(random() * items.length)];
+/** The items in random order. */
+const shuffled = <T>(items: T[]): T[] => {
+  const result = [...items];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = randInt(0, i);
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+};
+/** RGB colour from hue, saturation and lightness, each 0..1; the hue wraps around. */
+const hsl = (h: number, s: number, l: number) => {
+  const channel = (n: number) => {
+    const k = (((n + h * 12) % 12) + 12) % 12;
+    return Math.round(255 * (l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
+  };
+  return (channel(0) << 16) | (channel(8) << 8) | channel(4);
+};
+const styledColor = (hue: number) => {
+  const { saturation, lightness } = pick(COLOR_STYLES);
+  return hsl(hue, rand(...saturation), rand(...lightness));
+};
+/** Colours of the planets of one system: their hues are spread round the wheel, so none repeats. */
+const planetPalette = (count: number) => {
+  const start = random();
+  const hues = shuffled(Array.from({ length: count }, (_, k) => start + (k + rand(-0.25, 0.25)) / count));
+  return hues.map((hue) => {
+    const others = pick(OTHER_COLOR_COUNTS);
+    // The colours of one planet are spread round the wheel too.
+    const otherColors = Array.from({ length: others }, (_, k) =>
+      styledColor(hue + (k + 1 + rand(-0.25, 0.25)) / (others + 1)),
+    );
+    return { color: styledColor(hue), otherColors };
+  });
+};
 const degrees = (d: number) => (d * Math.PI) / 180;
 
 const density = (m: number, r: number) => m / ((4 / 3) * Math.PI * r ** 3);
 const starRadius = (m: number) => SUN_RADIUS * m ** 0.8;
+/** Main-sequence luminosity, in Suns, of a star of mass m (0.43–2 solar masses). */
+const starLuminosity = (m: number) => m ** 4;
+/** Stefan–Boltzmann: L ∝ R²T⁴. */
+const starTemperature = (m: number) =>
+  SUN_TEMPERATURE * Math.sqrt(Math.sqrt(starLuminosity(m)) / (starRadius(m) / SUN_RADIUS));
 /**
  * Planet mass from radius, after Chen & Kipping (2017): rocky worlds follow R ∝ M^0.279,
  * larger, gas-rich ones R ∝ M^0.589; the two meet at 1.23 Earth radii.
@@ -165,12 +229,18 @@ export function generateSystem(rng: () => number = Math.random): StarSystem {
   const starMasses = Array.from({ length: randInt(1, 2) }, () => rand(0.5, 1.5));
   const starMass = starMasses.reduce((s, m) => s + m, 0);
   const starNames = namer.stars(starMasses.length);
+  const luminosity = starMasses.reduce((s, m) => s + starLuminosity(m), 0);
+  const equilibriumTemperature = (distance: number) =>
+    (EQUILIBRIUM_TEMPERATURE_1AU * Math.sqrt(Math.sqrt(luminosity))) / Math.sqrt(distance);
   const stars: Body[] = starMasses.map((m, k) => ({
     kind: 'star',
     name: starNames[k],
     mass: m,
     radius: starRadius(m),
     color: m < 0.8 ? STAR_COLORS[0] : m < 1.2 ? STAR_COLORS[1] : STAR_COLORS[2],
+    otherColors: [],
+    temperature: starTemperature(m),
+    parent: null,
     pos: [0, 0, 0],
     vel: [0, 0, 0],
   }));
@@ -201,27 +271,33 @@ export function generateSystem(rng: () => number = Math.random): StarSystem {
 
   // Planets, each at the closest stable distance outside the previous one.
   const planets: PlanetPlan[] = [];
+  const planetCount = randInt(4, 10);
+  const palette = planetPalette(planetCount);
   const minPlanetRadius = EARTH_RADIUS * logUniform(MIN_PLANET_RADIUS[0], MIN_PLANET_RADIUS[1]);
-  for (let p = 0, count = randInt(4, 10); p < count; p++) {
+  for (let p = 0; p < planetCount; p++) {
     const radius = minPlanetRadius * logUniform(1, SIZE_SPREAD);
     const mass = planetMass(radius);
     const rho = density(mass, radius);
-    const giant = radius > GIANT_RADIUS * EARTH_RADIUS;
+    const { color, otherColors } = palette[p];
     const prev = planets[p - 1];
+    const distance = prev
+      ? prev.distance * hillSpacingRatio(prev.body.mass, mass, starMass)
+      : innerEdge(rho);
     planets.push({
       body: {
         kind: 'planet',
         name: namer.planet(),
         mass,
         radius,
-        color: pick(giant ? GIANT_COLORS : ROCKY_COLORS),
+        color,
+        otherColors,
+        temperature: equilibriumTemperature(distance),
+        parent: null,
         pos: [0, 0, 0],
         vel: [0, 0, 0],
       },
       density: rho,
-      distance: prev
-        ? prev.distance * hillSpacingRatio(prev.body.mass, mass, starMass)
-        : innerEdge(rho),
+      distance,
     });
   }
 
@@ -264,7 +340,10 @@ export function generateSystem(rng: () => number = Math.random): StarSystem {
         name: namer.moon(),
         mass: moonMass,
         radius: moonRadius,
-        color: pick(MOON_COLORS),
+        color: hsl(random(), rand(0, 0.3), rand(0.4, 0.78)),
+        otherColors: [],
+        temperature: planet.temperature,
+        parent: bodies.length, // where the planet, subsystem[0], is about to go
         ...circularOrbit(moonDistance, subsystemMass + moonMass, degrees(rand(0, 2))),
       });
       subsystemMass += moonMass;

@@ -4,6 +4,20 @@ import { accelerationAt } from './physics';
 
 /** Angular acceleration from a held rotation key, radians per real second². */
 const ANGULAR_ACCELERATION = 0.5;
+/**
+ * The ship's radius of gyration in pitch and yaw, squared, m²: its moment of inertia over its mass,
+ * from the shape in docs/spaceship-model/ship.js filled evenly.
+ */
+const GYRATION_SQUARED = 9.16;
+/** How far the fore and aft nozzles are from the pitch and yaw axes, m: 4.8 m out on diagonal wings. */
+const NOZZLE_ARM = 4.8 / Math.SQRT2;
+/**
+ * Acceleration when the thrusters push the ship along its main axis, m per real second². Four
+ * nozzles fire, as in a pitch or yaw, with the same force F each: turning, 4 F arm = m k² α;
+ * pushing, 4 F = m a.
+ */
+const PUSH_ACCELERATION = (ANGULAR_ACCELERATION * GYRATION_SQUARED) / NOZZLE_ARM;
+const M_S_PER_AU_YEAR = 4740.470463;
 
 /** Rotation keys pressed this frame: each value is -1, 0 or 1. */
 export interface RotationInput {
@@ -17,14 +31,18 @@ export interface RotationInput {
 
 /** What the pilot is pressing. */
 export interface ShipInput extends RotationInput {
+  /** The main engine. */
   thrust: boolean;
+  /** Maneuvering thrusters pushing forward (+1) or backward (-1) along the main axis, or not (0). */
+  translate: number;
 }
 
 /**
  * What the attitude autopilot does. It steers only by pressing the rotation keys, exactly as the
  * pilot would, and lets go the moment the pilot presses one.
- * - stop: brakes all spin, then turns itself off;
- * - prograde / retrograde: turns the main axis along / against the velocity and holds it there.
+ * - stop: brakes all spin;
+ * - prograde / retrograde: turns the main axis along / against the velocity.
+ * Either way it turns itself off once the ship is still (and on target).
  */
 export type Autopilot = 'off' | 'stop' | 'prograde' | 'retrograde';
 
@@ -43,19 +61,22 @@ export class Ship {
    */
   readonly angularVelocity = new THREE.Vector3();
   autopilot: Autopilot = 'off';
+  /** The rotation keys the last step pressed, by the pilot or the autopilot: the thrusters firing. */
+  readonly fired: RotationInput = { pitch: 0, yaw: 0, roll: 0 };
 
-  /** Engine acceleration, AU per simulated year². */
+  /** Main engine acceleration, AU per simulated year². */
   readonly thrust: number;
   /** Real seconds per step. */
   private readonly frameSeconds: number;
   /** Spin change from one frame of a pressed key, radians per real second. */
   private readonly click: number;
+  /** Speed change from one frame of the thrusters pushing, AU per simulated year. */
+  private readonly pushClick: number;
   /** Spin in clicks (pitch, yaw, roll). */
   private readonly spin = [0, 0, 0];
   private readonly press: RotationInput = { pitch: 0, yaw: 0, roll: 0 };
 
   private readonly gravity = new Float64Array(3);
-  private readonly predictedGravity = new Float64Array(3);
   private readonly forward = new THREE.Vector3();
   private readonly turn = new THREE.Quaternion();
   private readonly axis = new THREE.Vector3();
@@ -67,6 +88,7 @@ export class Ship {
     this.thrust = thrust;
     this.frameSeconds = frameSeconds;
     this.click = ANGULAR_ACCELERATION * frameSeconds;
+    this.pushClick = (PUSH_ACCELERATION * frameSeconds) / M_S_PER_AU_YEAR;
   }
 
   /**
@@ -84,6 +106,9 @@ export class Ship {
     const manual = input.pitch !== 0 || input.yaw !== 0 || input.roll !== 0;
     if (manual) this.autopilot = 'off';
     const keys = manual || this.autopilot === 'off' ? input : this.steer();
+    this.fired.pitch = keys.pitch;
+    this.fired.yaw = keys.yaw;
+    this.fired.roll = keys.roll;
     const spin = this.spin;
     spin[0] += keys.pitch;
     spin[1] += keys.yaw;
@@ -95,11 +120,13 @@ export class Ship {
       this.orientation.multiply(this.turn.setFromAxisAngle(this.axis, angle)).normalize();
     }
 
-    // Translation: kick with gravity and thrust, then drift (simulated time).
+    // Translation: kick with gravity and thrust, then drift (simulated time). The maneuvering
+    // thrusters give the same impulse per frame as when they turn the ship (real time).
     const thrust = input.thrust ? this.thrust : 0;
+    const push = this.pushClick * input.translate;
     this.mainAxis(this.forward);
     for (let k = 0; k < 3; k++) {
-      this.vel[k] += (this.gravity[k] + thrust * this.forward.getComponent(k)) * dt;
+      this.vel[k] += this.gravity[k] * dt + (thrust * dt + push) * this.forward.getComponent(k);
       this.pos[k] += this.vel[k] * dt;
     }
   }
@@ -111,9 +138,7 @@ export class Ship {
     let toPitch = 0, toYaw = 0;
     const [vx, vy, vz] = this.vel;
     const speed = Math.hypot(vx, vy, vz);
-    if (this.autopilot === 'stop') {
-      if (pitch === 0 && yaw === 0 && roll === 0) this.autopilot = 'off';
-    } else if (speed > 0) {
+    if (this.autopilot !== 'stop' && speed > 0) {
       const sign = this.autopilot === 'prograde' ? 1 : -1;
       const t = this.target
         .set(vx, vy, vz)
@@ -133,7 +158,12 @@ export class Ship {
     this.press.pitch = this.towards(toPitch, pitch);
     this.press.yaw = this.towards(toYaw, yaw);
     this.press.roll = this.towards(0, roll);
-    return this.press;
+    // Still and nothing left to press: there, so let go.
+    const { press } = this;
+    if (pitch === 0 && yaw === 0 && roll === 0 && press.pitch === 0 && press.yaw === 0 && press.roll === 0) {
+      this.autopilot = 'off';
+    }
+    return press;
   }
 
   /**
@@ -152,32 +182,5 @@ export class Ship {
   /** Unit vector of the main axis (where the cockpit looks and the engine pushes), into out. */
   mainAxis(out: THREE.Vector3): THREE.Vector3 {
     return out.set(0, 0, -1).applyQuaternion(this.orientation);
-  }
-
-  /**
-   * Predicts the ship's path over the bodies' known future, with the engine off or firing along
-   * the current main axis the whole time (attitude held, spin ignored). Writes every
-   * pointEvery-th position, starting with the current one, to out as x, y, z relative to the
-   * ship's current position; returns the number of points written.
-   */
-  predict(bodies: Ephemeris, thrusting: boolean, dt: number, pointEvery: number, out: Float32Array): number {
-    const [x0, y0, z0] = this.pos;
-    let x = x0, y = y0, z = z0;
-    let [vx, vy, vz] = this.vel;
-    const thrust = thrusting ? this.thrust : 0;
-    this.mainAxis(this.forward);
-    const tx = thrust * this.forward.x, ty = thrust * this.forward.y, tz = thrust * this.forward.z;
-    const g = this.predictedGravity;
-    let points = 0;
-    for (let k = 0; k < bodies.length && 3 * points < out.length; k++) {
-      if (k % pointEvery === 0) {
-        out[3 * points] = x - x0; out[3 * points + 1] = y - y0; out[3 * points + 2] = z - z0;
-        points++;
-      }
-      accelerationAt(bodies.mass, bodies.positions, bodies.offset(k), x, y, z, g);
-      vx += (g[0] + tx) * dt; vy += (g[1] + ty) * dt; vz += (g[2] + tz) * dt;
-      x += vx * dt; y += vy * dt; z += vz * dt;
-    }
-    return points;
   }
 }

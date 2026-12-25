@@ -11,6 +11,8 @@ export class Ephemeris {
   readonly positions: Float64Array;
   /** Velocities of all bodies at the current step, interleaved x, y, z. */
   readonly velocity: Float64Array;
+  /** Steps taken since the start: the absolute step of now. */
+  step = 0;
 
   private readonly sim: NBody;
   private readonly dt: number;
@@ -46,6 +48,7 @@ export class Ephemeris {
     for (let k = 0; k < this.stride; k++) {
       this.velocity[k] = (this.positions[next + k] - this.positions[now + k]) / this.dt;
     }
+    this.step++;
     const freed = this.head;
     this.head = (this.head + 1) % this.length;
     this.sim.step(this.dt);

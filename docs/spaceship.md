@@ -1,0 +1,92 @@
+# The spaceship
+
+A small one-seat ship in the spirit of the Starfury, the Earth fighter from *Babylon 5*: a glass
+cockpit in the nose and four wings in an X with thrusters at their tips. Unlike the Starfury, it has
+a long hull, straight wings and a single main engine in the stern.
+
+![The ship from ahead, on its left side](images/spaceship-front.png)
+
+![The ship from behind, on its right side, with the main engine firing](images/spaceship-rear.png)
+
+## Layout
+
+![Front, side, rear and top views](images/spaceship-plan.png)
+
+| | |
+|---|---|
+| Length | 14 m |
+| Width and height across the wings | 8 m |
+| Crew | 1 |
+| Main engine | 1, in the stern |
+| Maneuvering thrusters | 16, four on each wing tip |
+| Cameras | 5: up, down, left, right, back |
+| Weapons | 4 lasers, one on each wing |
+
+1. **Cockpit.** The nose is a faceted glass cage, with nothing ahead of it to block the view. The
+   pilot looks along the ship's main axis.
+2. **Main engine.** One large nozzle on the main axis, held by four struts. It pushes the ship
+   straight ahead and is either on or off. It cannot brake: to slow down much, turn the ship around
+   and fire against the motion. For small changes the maneuvering thrusters push both ways.
+3. **Wings.** Four, straight and unswept, perpendicular to the hull and to each other. They are not
+   for flying in air: they hold the thrusters far from the main axis, where a small push turns the
+   ship better, and the dark panels on them radiate heat.
+4. **Thruster pods.** One on each wing tip, with a nozzle forward, one aft and one to each side.
+5. **Propellant tanks.** Four, along the hull between the wings.
+6. **Cameras.** One on each tank and one on a mast above the engine; they feed the cockpit's
+   monitors. The wings stand on the diagonals, where the up, down, left and right views meet, so
+   they block none of them.
+7. **Hatches.** One on each side, behind the cockpit.
+8. **Lasers.** One on each wing, beside the thruster pod, firing straight ahead, parallel to the
+   main axis. From the cockpit the beams run from the corners of the 90° view to its centre.
+
+The hull is light grey with orange bands. The navigation lights on the wing tips are red on the left
+and green on the right.
+
+## How it turns
+
+To turn the ship the thrusters fire in balanced groups, so they do not push it anywhere. Nothing slows a spin down but the opposite thrusters.
+
+| Turn | Keys | Nozzles that fire |
+|---|---|---|
+| Nose up | ↑ | forward ones on the upper wings, aft ones on the lower |
+| Nose down | ↓ | aft ones on the upper wings, forward ones on the lower |
+| Nose left | ← | forward ones on the left wings, aft ones on the right |
+| Nose right | → | aft ones on the left wings, forward ones on the right |
+| Roll left, right | PgUp, PgDn | one side nozzle on every wing |
+
+## How it trims its orbit
+
+The same thrusters also push the ship along its main axis, forward or backward, without turning it.
+Four nozzles fire with the same force as in a pitch or yaw. That force turns the ship at 0.5 rad/s²;
+with nozzles 3.39 m from the axis and a squared radius of gyration of 9.16 m² (the ship's shape,
+filled evenly) it pushes the ship at 0.5 × 9.16 / 3.39 = 1.35 m/s², per real second like the turns.
+With the nose along the motion (Home), Ins raises the far side of the orbit and Del lowers it.
+
+| Push | Keys | Nozzles that fire |
+|---|---|---|
+| Forward | Ins | aft ones on every wing |
+| Backward | Del | forward ones on every wing |
+
+They work together with turning, the autopilot, the main engine and the lasers.
+
+## Lasers
+
+Hold Enter to fire all four, ten pulses a second. The beams are instant, reach endlessly far and can
+fire for as long as the pilot likes. The lasers and the main engine cannot work at the same time: while one works, the
+key of the other does nothing until the first is released.
+
+## In the game
+
+- The ship's axes are those of `Ship` in `src/ship.ts`: the nose is at -z, up is +y, right is +x.
+- The game does not draw the ship yet: the player only sees out of it.
+- Its size and mass play no part in the physics: it is a point that gravity pulls but that pulls
+  nothing itself. Touching any body is a crash, and there is no landing gear.
+- Propellant is unlimited.
+- The lasers do nothing to what they hit yet.
+- The engine's thrust depends on the star system: twice the gravity of its star or stars at the
+  innermost planet's orbit.
+
+## The drawings
+
+They are rendered from a three.js model, `spaceship-model/ship.js`, which is not part of the game.
+After changing it, run `docs/spaceship-model/render.sh` to redraw them.
