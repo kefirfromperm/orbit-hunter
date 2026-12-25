@@ -1,3 +1,4 @@
+import { canOrbit, engineAcceleration, STEP_SECONDS } from './reach';
 import { G } from './physics';
 import { Namer } from './names';
 
@@ -39,8 +40,6 @@ export interface StarSystem {
   starMass: number;
 }
 
-/** Real time covered by one integration step: one frame at 60 fps. */
-export const STEP_SECONDS = 1 / 60;
 /** The outermost (slowest) planet takes at least this many real seconds per orbit. */
 const MIN_SECONDS_PER_OUTER_ORBIT = 3600;
 /** Every orbit is resolved by at least this many steps, or symplectic Euler drifts. */
@@ -276,7 +275,7 @@ interface PlanetPlan {
  * or, for gas giants and the last planet, at the closest that leaves room for moons. Moons, up to 5
  * around a gas giant and up to 3 around a rocky planet, are spread over the zone where they are stable;
  * a planet gets only those that fit, so planets close to the star get fewer. Some of the planets and
- * moons, 3 to 5 in all, have an alien base in orbit.
+ * moons, 3 to 5 in all, have an alien base in orbit; only such as the ship can be put into orbit around by hand.
  * Also picks the integration step: the outermost planet takes at least an hour per orbit, and
  * every orbit is resolved by enough steps.
  */
@@ -416,7 +415,11 @@ export function generateSystem(rng: () => number = Math.random): StarSystem {
     }
   }
 
-  // The alien bases, each around a planet or moon of its own, on an orbit it has to itself.
+  // The alien bases, each around a planet or moon of its own, on an orbit it has to itself. Only
+  // around those a person can put the ship into orbit around.
+  const thrust = engineAcceleration(starMass, innermost.distance);
+  const reachable = (kind: 'planet' | 'moon', body: { mass: number; radius: number }, distance: number, centralMass: number) =>
+    canOrbit({ kind, mass: body.mass, radius: body.radius }, distance * Math.cbrt(body.mass / (3 * centralMass)), thrust, dt);
   const minBaseDistance = (around: 'planet' | 'moon', radius: number, mass: number) =>
     Math.max(BASE_MIN_RADII * radius, radius + BASE_MIN_ALTITUDE, distanceForPeriod((BASE_MIN_ORBIT_SECONDS[around] / STEP_SECONDS) * dt, mass));
   const planetHosts: (() => void)[] = [], moonHosts: (() => void)[] = [];
@@ -428,11 +431,11 @@ export function generateSystem(rng: () => number = Math.random): StarSystem {
     const to = [...plan.moons.map((moon) => moon.distance / spacing(moon)), maxSatelliteDistance(plan.distance, mass, starMass)];
     const closest = minBaseDistance('planet', radius, mass);
     const gaps = from.map((a, k) => [Math.max(a, closest), to[k]]).filter(([a, b]) => a <= b);
-    if (gaps.length > 0) planetHosts.push(() => (plan.base = logUniform(...(pick(gaps) as [number, number]))));
+    if (gaps.length > 0 && reachable('planet', plan.body, plan.distance, starMass)) planetHosts.push(() => (plan.base = logUniform(...(pick(gaps) as [number, number]))));
     for (const moon of plan.moons) {
       const low = minBaseDistance('moon', moon.radius, moon.mass);
       const high = maxSatelliteDistance(moon.distance, moon.mass, mass);
-      if (low <= high) moonHosts.push(() => (moon.base = logUniform(Math.sqrt(low * high), high)));
+      if (low <= high && reachable('moon', moon, moon.distance, mass)) moonHosts.push(() => (moon.base = logUniform(Math.sqrt(low * high), high)));
     }
   }
   const baseCount = randInt(BASES[0], BASES[1]);

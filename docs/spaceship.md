@@ -58,8 +58,12 @@ To turn the ship the thrusters fire in balanced groups, so they do not push it a
 
 The same thrusters also push the ship along its main axis, forward or backward, without turning it.
 Four nozzles fire. They push with a tenth of the main engine's thrust, but within limits that let a
-pilot time them by hand (`pushAcceleration` in `src/approach.ts`). The guidance uses them for the
-last part of the way to an alien base, to 1000 - 2000 km from it.
+pilot time them by hand (`pushAcceleration` in `src/reach.ts`). The guidance uses them for the
+last part of the way to an alien base, to 1000 - 2000 km from it, and to go into orbit around
+planets and moons too light for the main engine: that brings the ship to a stop nearby, the
+thrusters do the rest. `orbitMeans` in `src/reach.ts` tells which bodies can be orbited and how;
+around some moons no low orbit holds, and a few are too light even for the thrusters. The alien
+bases are only around planets and moons that can be orbited.
 With the nose along the motion (Home), Ins raises the far side of the orbit and Del lowers it.
 
 | Push | Keys | Nozzles that fire |

@@ -1,12 +1,14 @@
-import { Approach, canApproach, pushAcceleration } from './approach';
-import { STEP_SECONDS, type Body } from './generate';
+import { Approach, canApproach } from './approach';
+import type { Body } from './generate';
 import { G } from './physics';
-import { ORBIT_ALTITUDE, OrbitInsertion, REACTION, SETTLE, TURN_RATE } from './orbit';
+import { OrbitInsertion, REACTION, SETTLE, TURN_RATE } from './orbit';
+import { ORBIT_ALTITUDE, orbitMeans, pushAcceleration, STEP_SECONDS, tooHeavy } from './reach';
 
 /**
  * Guidance to a chosen body, for a person to fly: into a circular orbit ORBIT_ALTITUDE above a
- * planet, or to a stop near a body too light to orbit with this engine (most moons: a tap on it
- * is a good part of the orbital speed). It says where to point the main axis and when to fire.
+ * planet or moon, or to a stop near a body without a low orbit a person could fly. Many moons are too
+ * light for the main engine (a tap on it is a good part of the orbital speed): there it leads to a
+ * stop, and from that into the orbit with the maneuvering thrusters. It says where to point the main axis and when to fire.
  *
  * A person cannot turn fast, so the guidance never asks for that: while the engine is to fire the
  * direction hardly moves, and as soon as a burn is over it is the next burn's, with fire false and
@@ -18,7 +20,7 @@ import { ORBIT_ALTITUDE, OrbitInsertion, REACTION, SETTLE, TURN_RATE } from './o
  * is across b, moving along -b at the speed v there (ρ the position relative to the body, r the
  * gate's radius). So the ship brakes on a line that passes beside the body, and is left moving
  * sideways, on an orbit that comes down to about ORBIT_ALTITUDE: if it brakes badly it misses the
- * body. From there OrbitInsertion takes over. At a body too light to orbit, v is 0.
+ * body. From there OrbitInsertion takes over. At a body too light for the main engine, v is 0.
  * Levenberg–Marquardt solves it, with the Jacobian by finite differences; paths into the target
  * before the end, or into any other body, are penalized.
  *
@@ -67,20 +69,19 @@ const MIN_GATE_RADII = 1.25;
 const BASE_GATE_RADII = 12;
 /** And from a base around a moon, farther than the moon's centre by this many of the moon's radii. */
 const MOON_STOP_RADII = 2;
-/** A body is orbited if the engine takes at least this long, real seconds, to the speed for it. */
-const MIN_ORBIT_BURN = 0.4;
 /**
- * And if the orbit is within this fraction of its Hill radius: beyond, what the body
- * orbits takes the ship away. Moons are close to their planet, which is in the way too. */
-const MAX_ORBIT_HILL = 0.66;
-const MAX_MOON_ORBIT_HILL = 0.45;
-/**
- * A stop near a body too light to orbit is at least as far from its surface as the engine takes
+ * A stop near a body too light for the main engine is at least as far from its surface as the engine takes
  * the ship in this time, real seconds, or this fraction of the way to a heavier body if that is
  * less; and the ship has stopped when the engine would do the rest in STOPPED real seconds.
  */
 const STOP_SECONDS = 2;
 const STOP_FRACTION = 0.2;
+/**
+ * Where the thrusters are to go on from there, it is at least this many radii out, for they need time
+ * before the ship falls; but no farther than where tides pull this fraction of what the thrusters do.
+ */
+const PUSH_GATE_RADII = 8;
+const PUSH_TIDE = 0.25;
 const STOPPED = 0.25;
 /**
  * A ship at rest this near, as far as the engine takes it in this time, real seconds, has arrived too: closer
@@ -126,8 +127,6 @@ const FIRING_TURN_RATE = (3 * Math.PI) / 180;
 const MAX_SWING = (10 * Math.PI) / 180;
 /** The last of a burn, real seconds, is flown without changing direction any more. */
 const HOLD_SECONDS = 3;
-/** Staying above the gate or not getting to orbit needs thrust this many times the gravity. */
-const MIN_THRUST_TO_WEIGHT = 1.3;
 /** Within this many gate radii a bound ship goes for the orbit at once. */
 const NEAR_GATE = 1.6;
 /** The ship fires in a direction once it points within this angle of it, radians. */
@@ -177,7 +176,7 @@ export type GuidanceStatus =
   | 'weak'
   /** No solution found (yet). */
   | 'failed'
-  /** In orbit, or stopped near a body too light to orbit: the rest is the pilot's, until select(). */
+  /** In orbit, or stopped near a body without one to fly to: the rest is the pilot's, until select(). */
   | 'arrived'
   /**
    * No path found yet, and the ship closing on the target fast: direction is the way to brake,
@@ -199,11 +198,6 @@ export interface Future {
   readonly positions: Float64Array;
   readonly velocity: Float64Array;
   offset(k: number): number;
-}
-
-/** Whether the engine is too weak against the body's gravity to get into the orbit. */
-export function tooHeavy(body: Body, thrust: number): boolean {
-  return thrust < (MIN_THRUST_TO_WEIGHT * G * body.mass) / (body.radius + ORBIT_ALTITUDE) ** 2;
 }
 
 /** A body's extrapolated motion past the known future: a Kepler orbit around an anchor. */
@@ -229,13 +223,19 @@ export class Guidance {
   target: number | null = null;
   status: GuidanceStatus = 'none';
   phase: GuidancePhase = 'accelerate';
-  /** Whether it leads into an orbit, not just to a stop near a body too light to orbit. */
+  /** Whether it leads into an orbit, not just to a stop. */
   orbits = false;
+  /** If not, whether that is because no low orbit would hold. */
+  unstable = false;
+  /** Whether the main engine does it all the way; else the thrusters do the last part. */
+  private byEngine = false;
+  /** Whether those are decided for this target. */
+  private judged = false;
   /** Unit vector, world frame: where to point the main axis for this burn or, when not firing, the next. */
   readonly direction = new Float64Array(3);
   /** Whether the engine should fire now, along direction (else coast, and turn there). */
   fire = false;
-  /** Which way the maneuvering thrusters should push now, near an alien base: forward 1, backward -1, or 0. */
+  /** Which way the maneuvering thrusters should push now: forward 1, backward -1, or 0. */
   push: -1 | 0 | 1 = 0;
   /** Time until fire, or push, changes, simulated years; Infinity when not known. */
   change = Infinity;
@@ -258,6 +258,8 @@ export class Guidance {
   /** A real second at normal time speed, simulated years. */
   private readonly second: number;
   private readonly insertion: OrbitInsertion;
+  /** The same with the thrusters. */
+  private readonly gentle: OrbitInsertion;
   private readonly approach: Approach;
 
   /**
@@ -302,6 +304,8 @@ export class Guidance {
   private readonly side = new Float64Array(3);
   /** The target's Hill radius: how far its own gravity holds. */
   private hill = Infinity;
+  /** How far from it tides hardly bother the thrusters. */
+  private calm = Infinity;
   /** Residual scales. */
   private lengthScale = 1;
   private speedScale = 1;
@@ -330,6 +334,7 @@ export class Guidance {
     this.dt = dt;
     this.second = dt / STEP_SECONDS;
     this.insertion = new OrbitInsertion(bodies, thrust, dt);
+    this.gentle = new OrbitInsertion(bodies, pushAcceleration(thrust, dt), dt, true);
     this.approach = new Approach(bodies, thrust, dt);
     this.pos = new Float64Array(3 * bodies.length);
     this.vel = new Float64Array(3 * bodies.length);
@@ -337,6 +342,7 @@ export class Guidance {
 
   select(target: number | null): void {
     this.target = target;
+    this.judged = false;
     this.warm = false;
     this.failures = 0;
     this.attempt = 0;
@@ -394,7 +400,7 @@ export class Guidance {
     // The speed left if the pilot is told to stop the engine now.
     const stopping = engine && this.fire ? Math.hypot(...this.sigma0.map((x, k) => x + lead * this.thrust * axis[k])) : speed;
     const mu = G * body.mass;
-    if (this.orbits) {
+    if (this.byEngine) {
       const bound = speed * speed < (1.8 * mu) / distance;
       const tight = speed * speed < (1.2 * mu) / distance;
       // Down to the speed for the way down from here: more braking would drop the ship on the body.
@@ -405,18 +411,22 @@ export class Guidance {
     } else if (body.kind === 'base' && this.phase !== 'approach' && !this.evading && canApproach(distance, Math.min(speed, stopping), pushAcceleration(this.thrust, this.dt), this.second)) {
       this.phase = 'approach';
       this.approach.begin(target, distance);
-    } else if (distance < Math.max(NEAR_GATE * this.radius, (this.thrust * (ENGINE_SECONDS * this.second) ** 2) / 2) && this.phase !== 'approach' && !this.evading
+    } else if (distance < Math.max(NEAR_GATE * this.radius, Math.min((this.thrust * (ENGINE_SECONDS * this.second) ** 2) / 2, this.orbits ? 2 * this.calm : Infinity)) && this.phase !== 'approach' && !this.evading
       && Math.min(speed, stopping) < STOPPED * this.thrust * this.second) {
-      if (body.kind !== 'base') {
+      if (body.kind === 'base') {
+        this.phase = 'approach';
+        this.approach.begin(target, distance);
+      } else if (!this.orbits) {
         this.arrive();
         return;
-      }
-      this.phase = 'approach';
-      this.approach.begin(target, distance);
+      } else if (this.phase !== 'orbit' && !this.slowing(engine)) this.startOrbit(target);
+    } else if (this.orbits && this.phase !== 'orbit' && !this.evading && distance < 0.5 * this.hill && speed * speed < (1.6 * mu) / distance) {
+      this.startOrbit(target);
     }
     if (this.phase === 'orbit') {
       if (this.steerOrbit(future, shipPos, shipVel, step)) return;
       // Thrown out: fly there again.
+      this.push = 0;
       this.phase = 'accelerate';
       this.warm = false;
     }
@@ -429,6 +439,13 @@ export class Guidance {
     this.cruise(elapsed, distance, speed);
     // (The cruise may have gone over to the orbit phase, which looks after itself.)
     if ((this.phase as GuidancePhase) !== 'orbit') this.evade();
+  }
+
+  /** Whether the main engine is still at braking the ship, and that still slows it: what it leaves takes the thrusters long. */
+  private slowing(engine: boolean): boolean {
+    if (!engine || !this.fire) return false;
+    const left = this.sigma0.map((x, k) => x + REACTION * this.second * this.thrust * this.axis[k]);
+    return left[0] * this.axis[0] + left[1] * this.axis[1] + left[2] * this.axis[2] < 0;
   }
 
   /**
@@ -521,6 +538,7 @@ export class Guidance {
   private arrive(): void {
     this.status = 'arrived';
     this.fire = false;
+    this.push = 0;
     this.pathCount = 0;
   }
 
@@ -528,7 +546,8 @@ export class Guidance {
     this.phase = 'orbit';
     this.warm = false;
     this.late = false;
-    this.insertion.begin(target, this.hill, this.lastStep, this.engine);
+    this.fire = false;
+    (this.byEngine ? this.insertion : this.gentle).begin(target, this.hill, this.lastStep, this.engine, Math.hypot(...this.rho0));
   }
 
   /** The gate for the target, and which side of it to pass. */
@@ -552,17 +571,27 @@ export class Guidance {
       gap = Math.min(gap, d - bodies[j].radius);
     }
     const low = body.radius + ORBIT_ALTITUDE;
-    this.orbits = Math.sqrt(mu / low) / this.thrust >= MIN_ORBIT_BURN * this.second && low < (body.kind === 'moon' ? MAX_MOON_ORBIT_HILL : MAX_ORBIT_HILL) * hill;
-    if (this.orbits) {
+    // Decided once: the Hill radius changes a little on the way.
+    if (!this.judged) {
+      const means = body.kind === 'base' ? null : orbitMeans(body, hill, this.thrust, this.dt);
+      this.byEngine = means === 'engine';
+      this.orbits = this.byEngine || means === 'thrusters';
+      this.unstable = means === 'unstable';
+      this.judged = true;
+    }
+    if (this.byEngine) {
       this.radius = Math.max(MIN_GATE_RADII * body.radius, Math.min(GATE_RADII * body.radius, GATE_HILL * hill));
       this.radius = Math.max(this.radius, body.radius + 2 * ORBIT_ALTITUDE);
     } else {
       const far = Math.min((this.thrust * (STOP_SECONDS * this.second) ** 2) / 2, STOP_FRACTION * gap);
-      this.radius = Math.max((body.kind === 'base' ? BASE_GATE_RADII : GATE_RADII) * body.radius, body.radius + far, outside);
+      if (this.orbits) {
+        this.calm = (PUSH_TIDE * pushAcceleration(this.thrust, this.dt) * hill ** 3) / mu;
+        this.radius = Math.max(GATE_RADII * body.radius, Math.min(Math.max(body.radius + far, PUSH_GATE_RADII * body.radius), this.calm, STOP_FRACTION * gap));
+      } else this.radius = Math.max((body.kind === 'base' ? BASE_GATE_RADII : GATE_RADII) * body.radius, body.radius + far, outside);
     }
     this.hill = hill;
     this.circular = Math.sqrt(mu / this.radius);
-    this.gateSpeed = this.orbits ? this.circular * Math.sqrt((2 * low) / (this.radius + low)) : 0;
+    this.gateSpeed = this.byEngine ? this.circular * Math.sqrt((2 * low) / (this.radius + low)) : 0;
     if (this.warm || this.phase === 'orbit') return;
     // Pass on the side that puts the ship on a retrograde orbit, against the target's own motion
     // around what it orbits: tides from there upset those the least. Further attempts try the
@@ -588,7 +617,11 @@ export class Guidance {
 
   /** The orbit phase; returns whether it goes on. */
   private steerOrbit(future: Future, pos: ArrayLike<number>, vel: ArrayLike<number>, step: number): boolean {
-    const { insertion } = this;
+    const insertion = this.byEngine ? this.insertion : this.gentle;
+    if (!this.byEngine && this.engine) {
+      this.letGo();
+      return true;
+    }
     const outcome = insertion.update(future, pos, vel, step, this.axis);
     if (outcome === 'lost') return false;
     if (outcome === 'arrived') {
@@ -597,23 +630,28 @@ export class Guidance {
     }
     this.status = 'ok';
     this.direction.set(insertion.aim);
-    this.fire = insertion.fire;
+    this.fire = this.byEngine && insertion.fire;
+    this.push = !this.byEngine && insertion.fire ? insertion.sign : 0;
     this.change = insertion.change * this.dt;
     this.time = insertion.left * this.dt;
     this.pathCount = insertion.path(pos, vel, this.path, this.pathTimes, PATH_CAPACITY);
     return true;
   }
 
+  /** Until the pilot stops the main engine there is nothing to plan for the thrusters. */
+  private letGo(): void {
+    this.status = 'ok';
+    this.late = this.fire = false;
+    this.push = 0;
+    this.change = Infinity;
+    this.pathCount = 0;
+  }
+
   /** The last way to a base, with the thrusters. Returns whether that goes on. */
   private steerApproach(future: Future, pos: ArrayLike<number>, vel: ArrayLike<number>, step: number, pushing: number): boolean {
     const { approach } = this;
     if (this.engine) {
-      // Until the pilot stops the engine there is nothing to plan from.
-      this.status = 'ok';
-      this.late = this.fire = false;
-      this.push = 0;
-      this.change = Infinity;
-      this.pathCount = 0;
+      this.letGo();
       return true;
     }
     const outcome = approach.update(future, pos, vel, step, this.axis, pushing);
@@ -681,7 +719,7 @@ export class Guidance {
           this.warm = false;
           this.braking = false;
           this.fire = false;
-          if (this.orbits && distance < 3 * this.radius && speed ** 2 < (1.95 * G * this.bodies[this.target!].mass) / distance) {
+          if (this.byEngine && distance < 3 * this.radius && speed ** 2 < (1.95 * G * this.bodies[this.target!].mass) / distance) {
             this.startOrbit(this.target!);
           }
         }
@@ -1225,7 +1263,7 @@ export class Guidance {
     const T = Math.max(this.total, this.second);
     if (this.phase === 'slow') {
       this.lengthScale = Math.max(GATE_MISS * this.radius, FAR_MISS * this.thrust * T * T);
-      this.speedScale = Math.max(GATE_SPEED_MISS * this.circular, this.orbits ? 0 : (STOPPED / 3) * this.thrust * this.second, FAR_MISS * this.thrust * T);
+      this.speedScale = Math.max(GATE_SPEED_MISS * this.circular, this.byEngine ? 0 : (STOPPED / 3) * this.thrust * this.second, FAR_MISS * this.thrust * T);
       const length = Math.max(Math.hypot(z[0], z[1], z[2]), this.second);
       this.unknownScale.set([length, length, length, 1, 1, 1, T]);
     } else {

@@ -1,7 +1,8 @@
-import { STEP_SECONDS, type Body } from './generate';
+import type { Body } from './generate';
 import type { Future } from './guidance';
 import { REACTION, TURN_RATE } from './orbit';
 import { G } from './physics';
+import { pushAcceleration, STEP_SECONDS } from './reach';
 
 /**
  * The last part of the guidance to an alien base: from a rough stop near it to APPROACH_DISTANCE
@@ -31,19 +32,6 @@ const MOST_CHORD = 1.3;
 const STAY = 8;
 /** Having arrived, it has to come back only from this much farther out or closer in. */
 const LEAVE = 1.4;
-
-/**
- * The thrusters' push, as a fraction of the main engine's, but within these limits, km/s² of real
- * time: more could not be timed by hand to stop within the distances above, less would take ages.
- */
-const PUSH_FRACTION = 0.1;
-const PUSH_LIMITS = [150, 600];
-
-/** The thrusters' acceleration along the main axis, AU/year², for a main engine of thrust and steps of dt years. */
-export function pushAcceleration(thrust: number, dt: number): number {
-  const unit = KM_PER_AU * (dt / STEP_SECONDS) ** 2;
-  return Math.min(PUSH_LIMITS[1], Math.max(PUSH_LIMITS[0], PUSH_FRACTION * thrust * unit)) / unit;
-}
 
 /** Time to settle on a direction beyond the turn itself, s. */
 const SETTLE = 1;

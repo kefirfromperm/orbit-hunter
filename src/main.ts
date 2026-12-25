@@ -1,14 +1,14 @@
 import * as THREE from 'three';
-import { generateSystem, isGiant, STEP_SECONDS, type Body, type Kind } from './generate';
+import { generateSystem, isGiant, type Body, type Kind } from './generate';
 import { hitTime } from './collision';
 import { Ephemeris } from './ephemeris';
 import { apsides, G, NBody } from './physics';
 import { Ship, type Autopilot, type ShipInput } from './ship';
-import { pushAcceleration } from './approach';
 import { planetRings } from './rings';
 import { Lasers } from './lasers';
 import { EngineSound } from './sound';
-import { PATH_CAPACITY, tooHeavy } from './guidance';
+import { PATH_CAPACITY } from './guidance';
+import { engineAcceleration, pushAcceleration, STEP_SECONDS, tooHeavy } from './reach';
 import { surfaceMaterial } from './surface';
 import { aimLasers, Detector, Explosion, impactSprite, inDirectView } from './base';
 import type { AlienBase } from './baseDamage';
@@ -27,11 +27,6 @@ vt323.load().catch((error) => console.error('The terminal font did not load:', e
 const MIN_PIXEL_RADIUS: Record<Kind, number> = { star: 4, planet: 2.5, moon: 1.5, base: 1.5 };
 /** The ship starts at rest this many outermost-planet distances from the barycentre. */
 const START_DISTANCE = 2;
-/**
- * Engine thrust, as a multiple of the star(s)' gravity at the innermost planet's orbit, so the
- * ship can climb out from anywhere among the planets.
- */
-const THRUST_PER_INNER_GRAVITY = 2;
 /** The predicted trajectories cover this much real time ahead. */
 const PREDICTION_SECONDS = 120;
 /** The guidance looks this much real time ahead: a good part of an orbit, next to a slow planet a whole one. */
@@ -115,7 +110,7 @@ const ephemeris = new Ephemeris(
 
 // The ship starts at rest outside the system, a little above the planets' plane, facing the
 // barycentre (the origin).
-const shipThrust = (THRUST_PER_INNER_GRAVITY * G * system.starMass) / system.innermostPlanetDistance ** 2;
+const shipThrust = engineAcceleration(system.starMass, system.innermostPlanetDistance);
 const ship = new Ship(shipThrust, pushAcceleration(shipThrust, system.dt), STEP_SECONDS);
 const start = new THREE.Vector3(0, 0.3, 1)
   .normalize()
@@ -1260,9 +1255,11 @@ function updatePanel(): void {
     } else if (guidance.status === 'arrived') {
       lines.push(base
         ? `<span class="fire">arrived: hold Enter, aim at the energy centre</span>`
-        : orbits
+        : guidance.orbits
         ? `<span class="guide">arrived: you are in orbit</span>`
-        : `<span class="guide">arrived: it is too light to orbit by hand</span>`);
+        : guidance.unstable
+        ? `<span class="guide">arrived: no low orbit would hold here,\n${body.parent === null ? 'the star' : bodies[body.parent].name} pulls too hard</span>`
+        : `<span class="guide">arrived: no engine of yours is right\nto orbit it by hand</span>`);
     } else {
       lines.push('searching for a path…');
     }

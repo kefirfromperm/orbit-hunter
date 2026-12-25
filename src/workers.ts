@@ -100,6 +100,7 @@ export class GuidanceClient {
   readonly direction = new Float64Array(3);
   phase: GuidancePhase = 'accelerate';
   orbits = false;
+  unstable = false;
   threat = -1;
   fire = false;
   push: -1 | 0 | 1 = 0;
@@ -143,6 +144,7 @@ export class GuidanceClient {
       this.push = latest.push;
       this.phase = latest.phase;
       this.orbits = latest.orbits;
+      this.unstable = latest.unstable;
       this.threat = latest.threat;
       this.change = Math.max(0, latest.change - elapsed);
       this.late = latest.late;
