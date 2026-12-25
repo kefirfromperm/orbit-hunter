@@ -492,6 +492,9 @@ function updateBurnBar(steering: boolean): void {
 interface Order {
   now: string;
   then: string;
+  /** Where that leads, and when, or what is wrong. */
+  goal?: string;
+  late?: boolean;
   /** on: a key is to be held; stop: one is to be released. */
   look?: 'on' | 'stop';
 }
@@ -504,7 +507,29 @@ const ORDERS = {
 
 function currentOrder(): Order | null {
   if (ended || selected === null) return null;
+  const order = nextOrder(selected);
+  return order && { goal: goalText(selected), late: guidance.status === 'ok' && guidance.late, ...order };
+}
+
+/** Where the guidance leads to, and when the ship is there. */
+function goalText(target: number): string | undefined {
+  const { name } = bodies[target], base = baseAt(target);
+  if (guidance.status === 'evade') return `about to hit ${bodies[guidance.threat]?.name ?? 'a body'}`;
+  if (guidance.status === 'brake') return 'no path yet, too fast';
+  if (guidance.status !== 'ok') return undefined;
+  if (guidance.late) return 'behind the plan: keep the engine on';
+  const warp = timeWarp > 1 ? ` at x${timeWarp}` : '';
+  const when = Number.isFinite(guidance.time) ? ` in ${formatDuration(guidance.time)}${warp}` : '';
+  if (base && !base.located) return `${name} is hidden: going on to its orbit`;
+  if (guidance.phase === 'orbit') return `going into orbit around ${name}`;
+  if (guidance.phase !== 'approach') return `${guidance.orbits ? `near ${name}, to go into orbit,` : `at rest near ${name}`}${when}`;
+  if (when) return `1000 - 2000 km from ${name}${when}`;
+  return guidance.change === Infinity ? 'in a safe orbit, waiting for the way to the base' : 'into a safe orbit first';
+}
+
+function nextOrder(selected: number): Order | null {
   const body = bodies[selected], base = baseAt(selected);
+  if (tooHeavy(body, ship.thrust)) return { now: `CANNOT ORBIT ${body.name}`, then: 'your engine is too weak against its gravity: click another body', look: 'stop' };
   if (guidance.status === 'arrived') {
     if (base) {
       if (!base.located) return { now: `WAIT: ${body.name} IS HIDDEN`, then: 'next: fire when it comes out' };
@@ -516,7 +541,10 @@ function currentOrder(): Order | null {
     if (here) return { now: `${guidance.orbits ? 'IN ORBIT' : 'ARRIVED'}: CLICK ${bodies[here.index].name}`, then: 'next: fly to the base' };
     const near = seen.find((b) => bodies[bodies[b.index].parent!].parent === selected);
     if (near) return { now: `IN ORBIT: CLICK ${bodies[bodies[near.index].parent!].name}`, then: `next: go into orbit around it, ${bodies[near.index].name} is there` };
-    return { now: guidance.orbits ? 'IN ORBIT' : 'ARRIVED', then: 'no base in sight: wait for one to come out, or click a planet in a red circle' };
+    const goal = guidance.orbits ? undefined
+      : guidance.unstable ? `no low orbit would hold here: ${body.parent === null ? 'the star' : bodies[body.parent].name} pulls too hard`
+      : 'no engine of yours is right to orbit it by hand';
+    return { now: guidance.orbits ? 'IN ORBIT' : 'ARRIVED', goal, then: 'no base in sight: wait for one to come out, or click a planet in a red circle' };
   }
   if (guidance.status === 'failed') return { now: 'WAIT', then: 'searching for a path' };
   if (guidance.status !== 'ok' && guidance.status !== 'brake' && guidance.status !== 'evade') return null;
@@ -539,13 +567,15 @@ function currentOrder(): Order | null {
 
 /** The order, under the bar. */
 const orderBox = document.getElementById('order')!;
-const orderNow = orderBox.querySelector('b')!, orderThen = orderBox.querySelector('.then')!;
+const orderNow = orderBox.querySelector('b')!, orderThen = orderBox.querySelector('.then')!, orderGoal = orderBox.querySelector('.goal')!;
 function updateOrder(): void {
   const order = currentOrder();
   orderBox.style.display = order ? '' : 'none';
   if (!order) return;
   orderNow.textContent = order.now;
   orderThen.textContent = order.then;
+  orderGoal.textContent = order.goal ?? '';
+  orderBox.classList.toggle('late', order.late === true);
   orderBox.classList.toggle('on', order.look === 'on');
   orderBox.classList.toggle('stop', order.look === 'stop');
 }
@@ -1300,60 +1330,6 @@ function updatePanel(): void {
     `peri     ${formatDistance(Math.max(0, periapsis - body.radius))} up${periapsis < body.radius ? ' <span class="warn">(impact)</span>' : ''}`,
     `apo      ${apoapsis === Infinity ? '∞ (escape)' : `${formatDistance(apoapsis - body.radius)} up`}`,
   );
-  lines.push('');
-  if (!ended) {
-    const { orbits } = guidance;
-    if (tooHeavy(body, ship.thrust)) {
-      lines.push(
-        `<span class="warn">cannot orbit it low: your engine is too</span>`,
-        `<span class="warn">weak against its gravity</span>`,
-      );
-    } else if (guidance.status === 'ok' || guidance.status === 'brake' || guidance.status === 'evade') {
-      const angle = offAim();
-      if (guidance.status === 'evade') {
-        lines.push(`<span class="warn">about to hit ${bodies[guidance.threat]?.name ?? 'a body'}: evade</span>`);
-      } else if (guidance.status === 'brake') {
-        lines.push(`<span class="warn">no path yet, too fast: brake</span>`);
-      } else {
-        const goal = orbits ? `near ${body.name}, to go into orbit,` : `at rest near ${body.name}`;
-        lines.push(hidden
-          ? `<span class="guide">going on to its orbit</span>`
-          : guidance.phase === 'orbit'
-          ? `<span class="guide">going into orbit</span>`
-          : guidance.phase === 'approach'
-          ? `<span class="guide">${Number.isFinite(guidance.time)
-            ? `approach: 1000 - 2000 km from ${body.name} in ${formatDuration(guidance.time)}${warp}`
-            : guidance.change === Infinity
-            ? 'approach: in a safe orbit, waiting for the way there'
-            : 'approach: into a safe orbit first'}</span>`
-          : `<span class="guide">${goal} in ${formatDuration(guidance.time)}${warp}</span>`);
-        if (guidance.late) lines.push(`<span class="warn">behind the plan: keep the engine on</span>`);
-      }
-      if (engineOn()) {
-        lines.push(`<span class="fire">&gt;&gt; ENGINE ON: hold Space</span>`);
-      } else if (pushOn()) {
-        lines.push(guidance.push > 0
-          ? `<span class="fire">&gt;&gt; THRUSTERS FORWARD: hold Ins</span>`
-          : `<span class="fire">&lt;&lt; THRUSTERS BACKWARD: hold Del</span>`);
-      } else {
-        lines.push(angle > ALIGNED_DEGREES
-          ? `<span class="turn">turn ${angle.toFixed(0)}° to the yellow marker, engine off</span>`
-          : `<span class="turn">engine off, keep on the yellow marker</span>`);
-      }
-    } else if (guidance.status === 'arrived') {
-      lines.push(hidden
-        ? `<span class="guide">you are on its orbit: wait until it comes out</span>`
-        : base
-        ? `<span class="fire">arrived: fire with Enter at the energy centre</span>`
-        : guidance.orbits
-        ? `<span class="guide">arrived: you are in orbit</span>`
-        : guidance.unstable
-        ? `<span class="guide">arrived: no low orbit would hold here,\n${body.parent === null ? 'the star' : bodies[body.parent].name} pulls too hard</span>`
-        : `<span class="guide">arrived: no engine of yours is right\nto orbit it by hand</span>`);
-    } else {
-      lines.push('searching for a path…');
-    }
-  }
   panelInfo.innerHTML = lines.join('\n');
 }
 

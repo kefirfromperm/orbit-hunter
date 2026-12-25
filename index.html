@@ -26,9 +26,6 @@
       #target .planet { color: #e4efff; }
       #target .moon { color: #b4bccb; }
       #target .base { color: #ff5a4a; }
-      #target .guide { color: #7dff9a; }
-      #target .turn { color: #ffd84a; }
-      #target .fire { color: #ff9a3c; }
       #target .warn { color: #ff6e5a; }
       #crosshair {
         position: fixed; left: 50%; top: 50%; width: 24px; height: 24px;
@@ -82,10 +79,12 @@
       }
       #order b { display: block; font-size: 24px; line-height: 28px; letter-spacing: 0.08em; }
       #order .then { color: #cfe3ff; font-size: 16px; line-height: 20px; }
+      #order .goal { color: #8fa3c0; font-size: 16px; line-height: 20px; }
+      #order.late .goal { color: #ff6e5a; }
       #order.on { color: #7dff9a; }
       #order.stop { color: #ff6e5a; }
       #warning {
-        position: fixed; left: 50%; top: 104px; transform: translateX(-50%); pointer-events: none;
+        position: fixed; left: 50%; top: 124px; transform: translateX(-50%); pointer-events: none;
         padding: 6px 20px; text-align: center; white-space: nowrap;
         background: rgba(60, 0, 0, 0.75); outline: 1px solid #ff6e5a;
         color: #cfe3ff;
@@ -110,7 +109,7 @@
       </div>
     </div>
     <div id="burn" style="display: none"><div class="fill"></div></div>
-    <div id="order" style="display: none"><b></b><div class="then"></div></div>
+    <div id="order" style="display: none"><b></b><div class="then"></div><div class="goal"></div></div>
     <div id="warning" style="display: none">
       <b>COLLISION WARNING</b>
       <div class="cause"></div>
