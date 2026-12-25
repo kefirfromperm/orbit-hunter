@@ -53,6 +53,10 @@ export interface GuideRequest extends ShipState {
   target: number;
   /** The ship's main axis. */
   axis: [number, number, number];
+  /** Whether its engine fires. */
+  engine: boolean;
+  /** Which way its maneuvering thrusters push along the axis: -1, 0 or 1. */
+  pushing: number;
   /** Changes with every selection, so picking the same body again starts afresh. */
   selection: number;
 }
@@ -64,8 +68,11 @@ export interface GuideResult {
   status: GuidanceStatus;
   phase: GuidancePhase;
   orbits: boolean;
+  /** Index of the body to evade, or -1. */
+  threat: number;
   direction: Float64Array;
   fire: boolean;
+  push: -1 | 0 | 1;
   change: number;
   late: boolean;
   time: number;
@@ -115,13 +122,13 @@ function guide(ephemeris: Ephemeris, request: GuideRequest): void {
     selection = request.selection;
     guidance.select(request.target);
   }
-  guidance.update(ephemeris, pos, vel, step, request.axis);
-  const { status, phase, orbits, fire, change, late, time, pathCount: count } = guidance;
+  guidance.update(ephemeris, pos, vel, step, request.axis, request.engine, request.pushing);
+  const { status, phase, orbits, threat, fire, push, change, late, time, pathCount: count } = guidance;
   const direction = guidance.direction.slice();
   const points = guidance.path.slice(0, 3 * count);
   const times = guidance.pathTimes.slice(0, count);
   scope.postMessage(
-    { step, pos, selection, status, phase, orbits, direction, fire, change, late, time, points, times, count },
+    { step, pos, selection, status, phase, orbits, threat, direction, fire, push, change, late, time, points, times, count },
     [pos.buffer, direction.buffer, points.buffer, times.buffer],
   );
 }

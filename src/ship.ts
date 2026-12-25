@@ -4,20 +4,6 @@ import { accelerationAt } from './physics';
 
 /** Angular acceleration from a held rotation key, radians per real second². */
 const ANGULAR_ACCELERATION = 0.5;
-/**
- * The ship's radius of gyration in pitch and yaw, squared, m²: its moment of inertia over its mass,
- * from the shape in docs/spaceship-model/ship.js filled evenly.
- */
-const GYRATION_SQUARED = 9.16;
-/** How far the fore and aft nozzles are from the pitch and yaw axes, m: 4.8 m out on diagonal wings. */
-const NOZZLE_ARM = 4.8 / Math.SQRT2;
-/**
- * Acceleration when the thrusters push the ship along its main axis, m per real second². Four
- * nozzles fire, as in a pitch or yaw, with the same force F each: turning, 4 F arm = m k² α;
- * pushing, 4 F = m a.
- */
-const PUSH_ACCELERATION = (ANGULAR_ACCELERATION * GYRATION_SQUARED) / NOZZLE_ARM;
-const M_S_PER_AU_YEAR = 4740.470463;
 
 /** Rotation keys pressed this frame: each value is -1, 0 or 1. */
 export interface RotationInput {
@@ -70,8 +56,8 @@ export class Ship {
   private readonly frameSeconds: number;
   /** Spin change from one frame of a pressed key, radians per real second. */
   private readonly click: number;
-  /** Speed change from one frame of the thrusters pushing, AU per simulated year. */
-  private readonly pushClick: number;
+  /** Acceleration when the maneuvering thrusters push along the main axis, AU per simulated year². */
+  private readonly push: number;
   /** Spin in clicks (pitch, yaw, roll). */
   private readonly spin = [0, 0, 0];
   private readonly press: RotationInput = { pitch: 0, yaw: 0, roll: 0 };
@@ -84,11 +70,11 @@ export class Ship {
   private readonly inverse = new THREE.Quaternion();
 
   /** frameSeconds: the real time every step takes. */
-  constructor(thrust: number, frameSeconds: number) {
+  constructor(thrust: number, push: number, frameSeconds: number) {
     this.thrust = thrust;
     this.frameSeconds = frameSeconds;
     this.click = ANGULAR_ACCELERATION * frameSeconds;
-    this.pushClick = (PUSH_ACCELERATION * frameSeconds) / M_S_PER_AU_YEAR;
+    this.push = push;
   }
 
   /**
@@ -120,13 +106,11 @@ export class Ship {
       this.orientation.multiply(this.turn.setFromAxisAngle(this.axis, angle)).normalize();
     }
 
-    // Translation: kick with gravity and thrust, then drift (simulated time). The maneuvering
-    // thrusters give the same impulse per frame as when they turn the ship (real time).
-    const thrust = input.thrust ? this.thrust : 0;
-    const push = this.pushClick * input.translate;
+    // Translation: kick with gravity and thrust, then drift (simulated time).
+    const thrust = (input.thrust ? this.thrust : 0) + this.push * input.translate;
     this.mainAxis(this.forward);
     for (let k = 0; k < 3; k++) {
-      this.vel[k] += this.gravity[k] * dt + (thrust * dt + push) * this.forward.getComponent(k);
+      this.vel[k] += this.gravity[k] * dt + thrust * dt * this.forward.getComponent(k);
       this.pos[k] += this.vel[k] * dt;
     }
   }

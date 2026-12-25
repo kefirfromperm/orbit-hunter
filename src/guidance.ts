@@ -1,6 +1,7 @@
+import { Approach, canApproach, pushAcceleration } from './approach';
 import { STEP_SECONDS, type Body } from './generate';
 import { G } from './physics';
-import { ORBIT_ALTITUDE, OrbitInsertion, SETTLE, TURN_RATE } from './orbit';
+import { ORBIT_ALTITUDE, OrbitInsertion, REACTION, SETTLE, TURN_RATE } from './orbit';
 
 /**
  * Guidance to a chosen body, for a person to fly: into a circular orbit ORBIT_ALTITUDE above a
@@ -35,11 +36,12 @@ import { ORBIT_ALTITUDE, OrbitInsertion, SETTLE, TURN_RATE } from './orbit';
  * last one, so the errors are corrected on the way.
  */
 
-/** RK4 steps per trial flight: the first burn, the turn, and the second burn. */
+/** RK4 steps per trial flight: the turn to the first burn, that burn, the turn to the second, and that. */
+const AIM_STEPS = 8;
 const BURN1_STEPS = 32;
 const TURN_STEPS = 24;
 const BURN2_STEPS = 64;
-const STEPS = BURN1_STEPS + TURN_STEPS + BURN2_STEPS;
+const STEPS = AIM_STEPS + BURN1_STEPS + TURN_STEPS + BURN2_STEPS;
 /**
  * The extrapolation is tabulated once per frame, exactly (Kepler), then interpolated (cubic
  * Hermite, from positions and velocities): at least this many entries per orbital period of the
@@ -61,6 +63,10 @@ const BRAKE_TOLERANCE = 3;
 const GATE_RADII = 2.5;
 const GATE_HILL = 0.6;
 const MIN_GATE_RADII = 1.25;
+/** The same for the alien base, which is tiny: a stop at a safe distance to shoot from. */
+const BASE_GATE_RADII = 12;
+/** And from a base around a moon, farther than the moon's centre by this many of the moon's radii. */
+const MOON_STOP_RADII = 2;
 /** A body is orbited if the engine takes at least this long, real seconds, to the speed for it. */
 const MIN_ORBIT_BURN = 0.4;
 /**
@@ -76,6 +82,11 @@ const MAX_MOON_ORBIT_HILL = 0.45;
 const STOP_SECONDS = 2;
 const STOP_FRACTION = 0.2;
 const STOPPED = 0.25;
+/**
+ * A ship at rest this near, as far as the engine takes it in this time, real seconds, has arrived too: closer
+ * in the engine is too strong for a pilot's reactions, and the maneuvering thrusters do better.
+ */
+const ENGINE_SECONDS = 1.2;
 /**
  * The path keeps this many radii from the centre of every other body, stars farther. Going deeper
  * costs (in the residuals) the depth in radii, squared and summed over the nodes, so a path through
@@ -119,6 +130,21 @@ const HOLD_SECONDS = 3;
 const MIN_THRUST_TO_WEIGHT = 1.3;
 /** Within this many gate radii a bound ship goes for the orbit at once. */
 const NEAR_GATE = 1.6;
+/** The ship fires in a direction once it points within this angle of it, radians. */
+const AIMED = (5 * Math.PI) / 180;
+/**
+ * The way the ship is heading must keep this many radii from the centre of every body but the target.
+ * If it does not, the ship evades as soon as evading could no longer keep it EVADE_CLEARANCE radii away,
+ * and until it coasts past at LEAVE_CLEARANCE radii.
+ */
+const HIT_CLEARANCE = 1.05;
+const EVADE_CLEARANCE = 2;
+const LEAVE_CLEARANCE = 1.12;
+/** Another way out must be this many radii better than the one the ship already turns to. */
+const EVADE_LOYALTY = 0.4;
+/** How far ahead that looks, real seconds, and in how many steps. */
+const EVADE_SECONDS = 20;
+const EVADE_STEPS = 160;
 /** The pilot may stop braking this many steps late. */
 const LATE_STEPS = 6;
 /**
@@ -157,10 +183,12 @@ export type GuidanceStatus =
    * No path found yet, and the ship closing on the target fast: direction is the way to brake,
    * against that motion. A slower ship is an easier problem; the planning goes on meanwhile.
    */
-  | 'brake';
+  | 'brake'
+  /** About to hit a body, threat: direction is the way to evade it. */
+  | 'evade';
 
 /** What the ship is doing under status 'ok'. */
-export type GuidancePhase = 'accelerate' | 'slow' | 'orbit';
+export type GuidancePhase = 'accelerate' | 'slow' | 'orbit' | 'approach';
 
 /**
  * The bodies' known future (the Ephemeris): positions for now and the next length - 1 steps, and
@@ -207,7 +235,9 @@ export class Guidance {
   readonly direction = new Float64Array(3);
   /** Whether the engine should fire now, along direction (else coast, and turn there). */
   fire = false;
-  /** Time until fire changes, simulated years; Infinity when not known. */
+  /** Which way the maneuvering thrusters should push now, near an alien base: forward 1, backward -1, or 0. */
+  push: -1 | 0 | 1 = 0;
+  /** Time until fire, or push, changes, simulated years; Infinity when not known. */
   change = Infinity;
   /** Whether the plan needs more than the engine has: the pilot fell behind it. */
   late = false;
@@ -228,6 +258,7 @@ export class Guidance {
   /** A real second at normal time speed, simulated years. */
   private readonly second: number;
   private readonly insertion: OrbitInsertion;
+  private readonly approach: Approach;
 
   /**
    * Unknowns. Accelerating: a (3) and b (3), the burns' directions times their lengths in years.
@@ -248,6 +279,12 @@ export class Guidance {
   private intrusion = 0;
   /** Whether the ship is on the second burn, and not pausing it. */
   private braking = false;
+  /** Whether the ship evades a body, and which, its index in the bodies, or -1. */
+  private evading = false;
+  threat = -1;
+  /** Whether the engine fires now, and the step at which fire last changed. */
+  private engine = false;
+  private told = 0;
 
   // The problem being solved this frame.
   private tracks: Track[] = [];
@@ -293,6 +330,7 @@ export class Guidance {
     this.dt = dt;
     this.second = dt / STEP_SECONDS;
     this.insertion = new OrbitInsertion(bodies, thrust, dt);
+    this.approach = new Approach(bodies, thrust, dt);
     this.pos = new Float64Array(3 * bodies.length);
     this.vel = new Float64Array(3 * bodies.length);
   }
@@ -303,7 +341,10 @@ export class Guidance {
     this.failures = 0;
     this.attempt = 0;
     this.fire = false;
+    this.push = 0;
     this.late = false;
+    this.evading = false;
+    this.threat = -1;
     this.phase = 'accelerate';
     this.status = target === null ? 'none' : 'failed';
     this.pathCount = 0;
@@ -311,13 +352,22 @@ export class Guidance {
 
   /**
    * Solves for the current state: the bodies' known future, the ship's position and velocity, and
-   * the absolute step, and the ship's main axis.
+   * the absolute step, the ship's main axis, whether the engine fires, and which
+   * way the thrusters push along that axis (-1, 0 or 1).
    */
-  update(future: Future, shipPos: ArrayLike<number>, shipVel: ArrayLike<number>, step: number, axis: ArrayLike<number>): void {
+  update(future: Future, shipPos: ArrayLike<number>, shipVel: ArrayLike<number>, step: number, axis: ArrayLike<number>, engine: boolean, pushing: number): void {
+    const fire = this.fire;
+    this.follow(future, shipPos, shipVel, step, axis, engine, pushing);
+    if (this.fire !== fire) this.told = step;
+  }
+
+  private follow(future: Future, shipPos: ArrayLike<number>, shipVel: ArrayLike<number>, step: number, axis: ArrayLike<number>, engine: boolean, pushing: number): void {
     this.axis = axis;
+    this.engine = engine;
     const positions = future.positions, offset = future.offset(0), velocities = future.velocity;
     const { target } = this;
-    if (target === null || this.status === 'arrived') return;
+    // Near a base it goes on, for the ship may drift away again.
+    if (target === null || (this.status === 'arrived' && this.phase !== 'approach')) return;
     const body = this.bodies[target];
     if (tooHeavy(body, this.thrust)) {
       this.status = 'weak';
@@ -327,9 +377,12 @@ export class Guidance {
     const elapsed = Math.max(0, step - this.lastStep) * this.dt;
     this.lastStep = step;
     const p = offset + 3 * target;
+    // Told to stop the engine, the pilot has not yet: what it does until then is as good as done.
+    const lead = REACTION * this.second;
+    const still = engine && !this.fire ? Math.max(0, lead - (step - this.told) * this.dt) : 0;
     for (let k = 0; k < 3; k++) {
       this.shipPos[k] = shipPos[k];
-      this.shipVel[k] = shipVel[k];
+      this.shipVel[k] = shipVel[k] + still * this.thrust * axis[k];
       this.rho0[k] = shipPos[k] - positions[p + k];
       this.sigma0[k] = shipVel[k] - velocities[3 * target + k];
     }
@@ -338,6 +391,8 @@ export class Guidance {
     this.setGate(body, target);
 
     const distance = Math.hypot(...this.rho0), speed = Math.hypot(...this.sigma0);
+    // The speed left if the pilot is told to stop the engine now.
+    const stopping = engine && this.fire ? Math.hypot(...this.sigma0.map((x, k) => x + lead * this.thrust * axis[k])) : speed;
     const mu = G * body.mass;
     if (this.orbits) {
       const bound = speed * speed < (1.8 * mu) / distance;
@@ -347,9 +402,17 @@ export class Guidance {
       const slow = speed < 1.05 * Math.sqrt((2 * mu * low) / (distance * (distance + low))) + LATE_STEPS * this.thrust * this.dt;
       if ((this.phase === 'accelerate' && bound && distance < NEAR_GATE * this.radius)
         || (this.phase === 'slow' && (slow || (tight && !this.braking)) && distance < 2 * NEAR_GATE * this.radius)) this.startOrbit(target);
-    } else if (distance < NEAR_GATE * this.radius && speed < STOPPED * this.thrust * this.second) {
-      this.arrive();
-      return;
+    } else if (body.kind === 'base' && this.phase !== 'approach' && !this.evading && canApproach(distance, Math.min(speed, stopping), pushAcceleration(this.thrust, this.dt), this.second)) {
+      this.phase = 'approach';
+      this.approach.begin(target, distance);
+    } else if (distance < Math.max(NEAR_GATE * this.radius, (this.thrust * (ENGINE_SECONDS * this.second) ** 2) / 2) && this.phase !== 'approach' && !this.evading
+      && Math.min(speed, stopping) < STOPPED * this.thrust * this.second) {
+      if (body.kind !== 'base') {
+        this.arrive();
+        return;
+      }
+      this.phase = 'approach';
+      this.approach.begin(target, distance);
     }
     if (this.phase === 'orbit') {
       if (this.steerOrbit(future, shipPos, shipVel, step)) return;
@@ -357,7 +420,102 @@ export class Guidance {
       this.phase = 'accelerate';
       this.warm = false;
     }
+    if (this.phase === 'approach') {
+      if (this.steerApproach(future, shipPos, shipVel, step, pushing)) return;
+      this.phase = 'accelerate';
+      this.warm = false;
+      this.push = 0;
+    }
     this.cruise(elapsed, distance, speed);
+    // (The cruise may have gone over to the orbit phase, which looks after itself.)
+    if ((this.phase as GuidancePhase) !== 'orbit') this.evade();
+  }
+
+  /**
+   * Turns the ship away from a body it is about to hit, whatever the plan says: the plan may be late,
+   * or there may be none. Only at the last moment, for most often a plan in time does better.
+   */
+  private evade(): void {
+    const { bodies, future, shipPos, shipVel, second, axis } = this;
+    const still = this.engine && !this.evading ? REACTION * second : 0;
+    const offset = future.offset(0), P = future.positions, V = future.velocity;
+    const planned = this.status === 'ok' || this.status === 'brake';
+    let worst = Infinity, away: number[] | null = null, body = -1;
+    for (let i = 0; i < bodies.length; i++) {
+      if (i === this.target || bodies[i].kind === 'base') continue;
+      const { radius, mass } = bodies[i];
+      const r = [0, 1, 2].map((k) => shipPos[k] - P[offset + 3 * i + k]);
+      const v = [0, 1, 2].map((k) => shipVel[k] - V[3 * i + k]);
+      const d = Math.hypot(...r), s = Math.hypot(...v);
+      // Out of reach.
+      if (d - 2 * radius > (s + this.thrust * EVADE_SECONDS * second) * EVADE_SECONDS * second) continue;
+      /** How close it gets, in radii, if the ship coasts, burns along u and coasts again. */
+      const closest = (u: ArrayLike<number>, wait: number, burn: number, still = 0) => {
+        const h = (EVADE_SECONDS * second) / EVADE_STEPS;
+        let [x, y, z] = r, [vx, vy, vz] = v, least = d;
+        // Until the pilot reacts the engine goes on as it is.
+        vx += still * this.thrust * axis[0]; vy += still * this.thrust * axis[1]; vz += still * this.thrust * axis[2];
+        for (let n = 0; n < EVADE_STEPS; n++) {
+          const e = Math.hypot(x, y, z), g = (-G * mass) / (e * e * e), t = n * h;
+          const a = t >= wait && t < wait + burn ? this.thrust : 0;
+          vx += (g * x + a * u[0]) * h; vy += (g * y + a * u[1]) * h; vz += (g * z + a * u[2]) * h;
+          // The closest point of the straight step.
+          const w2 = vx * vx + vy * vy + vz * vz;
+          const q = w2 > 0 ? Math.min(h, Math.max(0, -(x * vx + y * vy + z * vz) / w2)) : 0;
+          least = Math.min(least, Math.hypot(x + q * vx, y + q * vy, z + q * vz));
+          if (least < radius) break;
+          x += vx * h; y += vy * h; z += vz * h;
+        }
+        return least / radius;
+      };
+      const turning = this.delay(this.direction);
+      const heading = planned && !this.evading
+        ? closest(this.direction, this.fire ? turning : Math.max(turning, this.change), this.fire ? this.change + REACTION * second : this.burnLeft())
+        : closest(this.direction, 0, 0);
+      if (heading >= (this.evading ? LEAVE_CLEARANCE : HIT_CLEARANCE) || heading >= worst) continue;
+      // The ways out: up, across the motion, against it, and between those.
+      const up = r.map((x) => x / d), back = v.map((x) => -x / (s || 1));
+      const along = up[0] * back[0] + up[1] * back[1] + up[2] * back[2];
+      const across = up.map((x, k) => x - along * back[k]), size = Math.hypot(...across) || 1;
+      const side = across.map((x) => x / size);
+      let best = -Infinity, way = up;
+      // Across the motion on every side, for the nearest to where the ship points saves turning.
+      const over = [back[1] * side[2] - back[2] * side[1], back[2] * side[0] - back[0] * side[2], back[0] * side[1] - back[1] * side[0]];
+      const ways = [up, back];
+      for (let n = 0; n < 12; n++) {
+        const cos = Math.cos((n * Math.PI) / 6), sin = Math.sin((n * Math.PI) / 6);
+        for (const c of [0, 0.6, 1.5]) ways.push(side.map((x, k) => (cos * x + sin * over[k] + c * back[k]) / Math.hypot(1, c)));
+      }
+      if (this.evading) ways.unshift(Array.from(this.direction));
+      for (const u of ways) {
+        const clearance = closest(u, this.delay(u), Infinity, still);
+        if (clearance > best + 0.02) {
+          // Rather go on the way it already turns than change it for little.
+          best = this.evading && best === -Infinity ? clearance + EVADE_LOYALTY : clearance;
+          way = u;
+        }
+      }
+      if (!this.evading && best > EVADE_CLEARANCE) continue;
+      worst = heading; away = way; body = i;
+    }
+    this.evading = away !== null;
+    this.threat = body;
+    if (!away) return;
+    this.direction.set(away);
+    this.fire = true;
+    this.change = Infinity;
+    this.late = false;
+    this.status = 'evade';
+    this.pathCount = 0;
+    // Afterwards it plans afresh.
+    this.warm = false;
+    this.phase = 'accelerate';
+    this.braking = false;
+  }
+
+  /** How long the next burn of the plan is, years. */
+  private burnLeft(): number {
+    return Math.hypot(this.z[0], this.z[1], this.z[2]);
   }
 
   private arrive(): void {
@@ -370,7 +528,7 @@ export class Guidance {
     this.phase = 'orbit';
     this.warm = false;
     this.late = false;
-    this.insertion.begin(target, this.hill);
+    this.insertion.begin(target, this.hill, this.lastStep, this.engine);
   }
 
   /** The gate for the target, and which side of it to pass. */
@@ -380,9 +538,16 @@ export class Guidance {
     // The Hill radius against the bodies that pull the target most, and the gap to the nearest.
     const P = future.positions, now = future.offset(0);
     let hill = Infinity, gap = Infinity;
+    // Next to a base around a moon there is no room to stop: the ship stops outside the moon and the base's orbit.
+    const moon = body.kind === 'base' && body.parent !== null && bodies[body.parent].kind === 'moon' ? body.parent : null;
+    let outside = 0;
     for (let j = 0; j < bodies.length; j++) {
       if (j === target || bodies[j].mass <= body.mass) continue;
       const d = Math.hypot(...[0, 1, 2].map((k) => P[now + 3 * j + k] - P[now + 3 * target + k]));
+      if (j === moon) {
+        outside = d + MOON_STOP_RADII * bodies[j].radius;
+        continue;
+      }
       hill = Math.min(hill, d * Math.cbrt(body.mass / (3 * bodies[j].mass)));
       gap = Math.min(gap, d - bodies[j].radius);
     }
@@ -393,7 +558,7 @@ export class Guidance {
       this.radius = Math.max(this.radius, body.radius + 2 * ORBIT_ALTITUDE);
     } else {
       const far = Math.min((this.thrust * (STOP_SECONDS * this.second) ** 2) / 2, STOP_FRACTION * gap);
-      this.radius = Math.max(GATE_RADII * body.radius, body.radius + far);
+      this.radius = Math.max((body.kind === 'base' ? BASE_GATE_RADII : GATE_RADII) * body.radius, body.radius + far, outside);
     }
     this.hill = hill;
     this.circular = Math.sqrt(mu / this.radius);
@@ -439,6 +604,31 @@ export class Guidance {
     return true;
   }
 
+  /** The last way to a base, with the thrusters. Returns whether that goes on. */
+  private steerApproach(future: Future, pos: ArrayLike<number>, vel: ArrayLike<number>, step: number, pushing: number): boolean {
+    const { approach } = this;
+    if (this.engine) {
+      // Until the pilot stops the engine there is nothing to plan from.
+      this.status = 'ok';
+      this.late = this.fire = false;
+      this.push = 0;
+      this.change = Infinity;
+      this.pathCount = 0;
+      return true;
+    }
+    const outcome = approach.update(future, pos, vel, step, this.axis, pushing);
+    if (outcome === 'lost' || approach.danger) return false;
+    this.status = outcome === 'arrived' ? 'arrived' : 'ok';
+    this.late = false;
+    this.fire = false;
+    this.direction.set(approach.aim);
+    this.push = approach.push;
+    this.change = approach.change * this.second;
+    this.time = approach.left * this.second;
+    this.pathCount = 0;
+    return true;
+  }
+
   /** The two burns to the gate. */
   private cruise(elapsed: number, distance: number, speed: number): void {
     const fired = this.fire, before = this.direction.slice();
@@ -478,15 +668,16 @@ export class Guidance {
       // The last of a burn keeps its direction.
       if (!(wasOk && first < HOLD_SECONDS * second)) this.point();
         if (slowing) {
-        const spare = SPARE * second + SPARE_FRACTION * first;
+        const lead = REACTION * second;
+        const spare = SPARE * second + SPARE_FRACTION * first + (this.engine ? 0 : lead);
         const wait = z[6];
         this.late = wait < -2 * spare;
         this.braking = this.braking ? wait < SPARE_MAX * spare : wait < spare;
         this.fire = this.braking;
-        this.change = this.braking ? first : wait - spare;
+        this.change = this.braking ? Math.max(0, first - lead) : wait - spare;
         // Done braking, but not at the gate: whatever is left is for the orbit phase, or, if the
         // ship is not near, another flight.
-        if (z[0] * this.direction[0] + z[1] * this.direction[1] + z[2] * this.direction[2] < 2 * this.dt) {
+        if (z[0] * this.direction[0] + z[1] * this.direction[1] + z[2] * this.direction[2] < (this.engine ? lead : 2 * this.dt)) {
           this.warm = false;
           this.braking = false;
           this.fire = false;
@@ -497,7 +688,7 @@ export class Guidance {
       } else {
         this.late = false;
         this.fire = true;
-        this.change = first;
+        this.change = Math.max(0, first - REACTION * second);
       }
       return;
     }
@@ -548,8 +739,10 @@ export class Guidance {
   private firstBurnOver(): boolean {
     const { z, direction: aim } = this;
     const length = Math.hypot(z[0], z[1], z[2]);
-    if (length < 2 * this.dt) return true;
-    return this.status === 'ok' && z[0] * aim[0] + z[1] * aim[1] + z[2] * aim[2] < 2 * this.dt;
+    // The pilot stops the engine that much later than told.
+    const last = this.engine ? REACTION * this.second : 2 * this.dt;
+    if (length < last) return true;
+    return this.status === 'ok' && z[0] * aim[0] + z[1] * aim[1] + z[2] * aim[2] < last;
   }
 
   private startSlowing(): void {
@@ -586,12 +779,14 @@ export class Guidance {
     const velocities = new Float64Array(3 * bodies.length);
     for (let k = 0; k < velocities.length; k++) velocities[k] = (positions[offset + k] - positions[before + k]) / this.dt;
     const target = this.target!;
-    const family = bodies[target].kind === 'moon' ? bodies[target].parent! : target;
+    // What the target orbits, and what that does, and everything but bases that shares one of those orbits.
+    const families = new Set([target]);
+    for (let i = bodies[target].parent; i !== null; i = bodies[i].parent) families.add(i);
     const included = bodies
       .map((b, i) => ({ b, i }))
-      .filter(({ b, i }) => b.kind !== 'moon' || i === target || b.parent === family);
-    // Stars, then planets, then moons: every anchor comes before what orbits it.
-    const rank = { star: 0, planet: 1, moon: 2 };
+      .filter(({ b, i }) => b.parent === null || i === target || (b.kind !== 'base' && families.has(b.parent)));
+    // Stars, then planets, then moons, then the base: every anchor comes before what orbits it.
+    const rank = { star: 0, planet: 1, moon: 2, base: 3 };
     included.sort((x, y) => rank[x.b.kind] - rank[y.b.kind]);
 
     let starMass = 0;
@@ -615,12 +810,12 @@ export class Guidance {
     for (const { b, i } of included) {
       const r0: [number, number, number] = [0, 0, 0], v0: [number, number, number] = [0, 0, 0];
       let anchor = -1, muOrbit: number;
-      if (b.kind === 'moon') {
-        anchor = trackOf.get(b.parent!)!;
-        muOrbit = G * (bodies[b.parent!].mass + b.mass);
+      if (b.parent !== null) {
+        anchor = trackOf.get(b.parent)!;
+        muOrbit = G * (bodies[b.parent].mass + b.mass);
         for (let k = 0; k < 3; k++) {
-          r0[k] = positions[offset + 3 * i + k] - positions[offset + 3 * b.parent! + k];
-          v0[k] = velocities[3 * i + k] - velocities[3 * b.parent! + k];
+          r0[k] = positions[offset + 3 * i + k] - positions[offset + 3 * b.parent + k];
+          v0[k] = velocities[3 * i + k] - velocities[3 * b.parent + k];
         }
       } else {
         // A star in a binary orbits the centre of mass at the fraction m_other / M of the
@@ -643,7 +838,8 @@ export class Guidance {
         // target close by a star or its planet.
         const gap = Math.hypot(...[0, 1, 2].map((k) => positions[offset + 3 * i + k] - positions[offset + 3 * target + k]))
           - this.radius;
-        keep = Math.max(b.radius, Math.min(keep, b.radius + (gap - b.radius) / 2));
+        // (A moon inside the gate, with a base around it, is no such case.)
+        if (gap > 0) keep = Math.max(b.radius, Math.min(keep, b.radius + (gap - b.radius) / 2));
       }
       this.tracks.push({ body: i, anchor, r0, v0, muOrbit, period, mu: G * b.mass, radius: b.radius, keep });
     }
@@ -773,9 +969,11 @@ export class Guidance {
       const cos = la > 0 ? (z[0] * b[0] + z[1] * b[1] + z[2] * b[2]) / la : 1;
       turn = (Math.acos(Math.max(-1, Math.min(1, cos))) / TURN_RATE + SETTLE + SPARE) * second + RESERVE * lb;
     }
+    // The engine cannot fire before the ship points along the first burn; meanwhile it coasts.
+    const aim = la > 0 ? this.delay([z[0] / la, z[1] / la, z[2] / la]) : 0;
     if (record) {
       this.turn = turn;
-      this.total = la + turn + lb;
+      this.total = aim + la + turn + lb;
     }
 
     let [px, py, pz] = this.shipPos;
@@ -817,10 +1015,10 @@ export class Guidance {
     this.sample(0);
     check(true);
     note();
-    for (let segment = 0; segment < 3; segment++) {
-      const T = segment === 0 ? la : segment === 1 ? turn : lb;
+    for (let segment = -1; segment < 3; segment++) {
+      const T = segment === -1 ? aim : segment === 0 ? la : segment === 1 ? turn : lb;
       if (T === 0) continue;
-      const steps = segment === 0 ? BURN1_STEPS : segment === 1 ? TURN_STEPS : BURN2_STEPS;
+      const steps = segment === -1 ? AIM_STEPS : segment === 0 ? BURN1_STEPS : segment === 1 ? TURN_STEPS : BURN2_STEPS;
       const push = segment === 0 ? this.thrust / la : segment === 2 ? this.thrust : 0;
       const start = t;
       const fx = (u: number, k: number) => (segment === 0 ? z[k] : b[k] + drift[k] * (u - 0.5)) * push;
@@ -882,6 +1080,18 @@ export class Guidance {
     return this.shoot(this.z, new Float64Array(RESIDUALS), true);
   }
 
+  /** How long the ship takes to turn its main axis along a unit vector, years; 0 once it is AIMED there. */
+  private turnTime(direction: ArrayLike<number>): number {
+    const { axis } = this;
+    const cos = axis[0] * direction[0] + axis[1] * direction[1] + axis[2] * direction[2];
+    return (Math.max(0, Math.acos(Math.max(-1, Math.min(1, cos))) - AIMED) / TURN_RATE) * this.second;
+  }
+
+  /** How long until the engine can fire along a unit vector, years. */
+  private delay(direction: ArrayLike<number>): number {
+    return this.turnTime(direction) + (this.engine ? 0 : REACTION * this.second);
+  }
+
   /** Moves the plan elapsed years on, had the pilot flown it. */
   private shift(elapsed: number): void {
     const { z } = this;
@@ -889,7 +1099,8 @@ export class Guidance {
       z[6] -= elapsed;
       return;
     }
-    if (!this.fire) return;
+    // Nothing is burnt while the ship still turns.
+    if (!this.fire || !this.engine || this.turnTime(this.direction) > 0) return;
     const length = Math.hypot(z[0], z[1], z[2]);
     const left = Math.max(0.5 * this.dt, length - elapsed) / length;
     for (let k = 0; k < 3; k++) z[k] *= left;

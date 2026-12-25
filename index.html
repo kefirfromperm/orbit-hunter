@@ -6,23 +6,29 @@
     <title>Star system</title>
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+      /* VT323, the DEC VT320 terminal's font, is bundled by main.ts. It is drawn on a 16px grid and has
+         no bold, so sizes are 16px or simple multiples of it, and bold must not be faked. */
+      body { font: 16px/18px VT323, ui-monospace, monospace; font-synthesis: none; }
+      pre { font: inherit; }
       canvas { display: block; cursor: crosshair; }
       #corner {
         position: fixed; top: 12px; left: 12px; pointer-events: none;
         display: flex; flex-direction: column; align-items: flex-start; gap: 14px;
       }
-      #hud { margin: 0; color: #cfe3ff; font: 13px/1.5 ui-monospace, monospace; white-space: pre; }
+      #hud { margin: 0; color: #cfe3ff; line-height: 16px; white-space: pre; }
       #hud .hint { opacity: 0.6; }
+      #hud .signal { color: #ff5a4a; }
+      #hud .done { color: #7dff9a; }
       #target { display: flex; gap: 10px; align-items: flex-start; }
       #target .portrait { flex: none; width: 128px; height: 128px; }
-      #target .info { margin: 0; color: #cfe3ff; font: 11px/14px ui-monospace, monospace; white-space: pre; }
-      #target .info b { font-size: 13px; }
+      #target .info { margin: 0; color: #cfe3ff; line-height: 14px; white-space: pre; }
       #target .star { color: #ffd98a; }
       #target .planet { color: #e4efff; }
       #target .moon { color: #b4bccb; }
+      #target .base { color: #ff5a4a; }
       #target .guide { color: #7dff9a; }
       #target .turn { color: #ffd84a; }
-      #target .fire { color: #ff9a3c; font-weight: 600; }
+      #target .fire { color: #ff9a3c; }
       #target .warn { color: #ff6e5a; }
       #crosshair {
         position: fixed; left: 50%; top: 50%; width: 24px; height: 24px;
@@ -31,6 +37,7 @@
       #crosshair::before, #crosshair::after {
         content: ''; position: absolute; background: rgba(207, 227, 255, 0.7);
       }
+      #crosshair.dark::before, #crosshair.dark::after { background: #000; }
       #crosshair::before { left: 11px; top: 0; width: 2px; height: 24px; }
       #crosshair::after { top: 11px; left: 0; width: 24px; height: 2px; }
       .monitor {
@@ -39,39 +46,48 @@
       }
       .monitor span {
         position: absolute; left: 5px; top: 3px;
-        color: #cfe3ff; font: 11px ui-monospace, monospace; text-transform: uppercase; opacity: 0.8;
+        color: #cfe3ff; text-transform: uppercase; opacity: 0.8;
       }
       .label {
         position: fixed; left: 0; top: 0; cursor: pointer; white-space: pre;
-        font: 11px/13px ui-monospace, monospace; color: rgba(207, 227, 255, 0.7);
+        line-height: 14px; color: rgba(207, 227, 255, 0.7);
         text-shadow: 0 0 3px #000, 0 0 3px #000;
       }
-      .label b { font-weight: 600; }
       .label.star b { color: #ffd98a; }
       .label.planet b { color: #e4efff; }
       .label.moon b { color: #b4bccb; }
+      .label.base b { color: #ff5a4a; }
       .label.selected { color: #7dff9a; }
-      #gameover {
+      #gameover, #victory {
         position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
         padding: 24px 40px; text-align: center; pointer-events: none;
         background: rgba(0, 0, 0, 0.75); outline: 1px solid rgba(255, 110, 90, 0.6);
-        color: #cfe3ff; font: 14px/1.6 ui-monospace, monospace;
+        color: #cfe3ff;
       }
-      #gameover h1 { margin: 0 0 8px; color: #ff6e5a; font-size: 32px; letter-spacing: 0.2em; }
-      #gameover .hint { opacity: 0.7; }
-      #warning {
+      #gameover h1 { margin: 0 0 8px; color: #ff6e5a; font-size: 48px; line-height: 48px; letter-spacing: 0.2em; }
+      #gameover .hint, #victory .hint { opacity: 0.7; }
+      #victory { outline-color: rgba(125, 255, 154, 0.6); }
+      #victory h1 { margin: 0 0 8px; color: #7dff9a; font-size: 48px; line-height: 48px; letter-spacing: 0.2em; }
+      #burn {
         position: fixed; left: 50%; top: 12px; transform: translateX(-50%); pointer-events: none;
+        box-sizing: border-box; width: 30vw; height: 14px; padding: 2px;
+        background: rgba(0, 0, 0, 0.6); outline: 1px solid rgba(207, 227, 255, 0.5);
+      }
+      #burn .fill { height: 100%; transform-origin: left; background: #ffd84a; }
+      #burn.on .fill { background: #7dff9a; }
+      #warning {
+        position: fixed; left: 50%; top: 38px; transform: translateX(-50%); pointer-events: none;
         padding: 6px 20px; text-align: center; white-space: nowrap;
         background: rgba(60, 0, 0, 0.75); outline: 1px solid #ff6e5a;
-        color: #cfe3ff; font: 13px/1.5 ui-monospace, monospace;
+        color: #cfe3ff;
       }
-      #warning b { color: #ff6e5a; font-size: 16px; letter-spacing: 0.15em; }
+      #warning b { color: #ff6e5a; font-size: 24px; line-height: 24px; letter-spacing: 0.15em; }
       #paused {
         position: fixed; left: 50%; top: 30%; transform: translate(-50%, -50%); pointer-events: none;
-        color: #cfe3ff; font: 14px/1.6 ui-monospace, monospace; text-align: center;
+        color: #cfe3ff; text-align: center;
         text-shadow: 0 0 4px #000, 0 0 4px #000;
       }
-      #paused h1 { margin: 0; font-size: 32px; letter-spacing: 0.2em; }
+      #paused h1 { margin: 0; font-size: 48px; line-height: 48px; letter-spacing: 0.2em; }
       #paused .hint { opacity: 0.7; }
     </style>
   </head>
@@ -84,9 +100,15 @@
         <div class="portrait"></div>
       </div>
     </div>
+    <div id="burn" style="display: none"><div class="fill"></div></div>
     <div id="warning" style="display: none">
       <b>COLLISION WARNING</b>
       <div class="cause"></div>
+    </div>
+    <div id="victory" style="display: none">
+      <h1>YOU WON</h1>
+      <div>All the alien bases are destroyed.</div>
+      <div class="hint">Press Enter to play again</div>
     </div>
     <div id="paused" style="display: none">
       <h1>PAUSED</h1>

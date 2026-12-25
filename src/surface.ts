@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { isGiant, MAX_OTHER_COLORS, type Body } from './generate';
+import { GREEN_HUES, isGiant, MAX_OTHER_COLORS, PALE_GREEN, type Body } from './generate';
 
 // Planet and moon surfaces, drawn procedurally on the GPU: every pixel computes its colour from 3D
 // noise at its point on the body, in the body's own frame, so the surface turns with the body,
@@ -8,7 +8,7 @@ import { isGiant, MAX_OTHER_COLORS, type Body } from './generate';
 // Rocky bodies (rocky planets and moons): provinces of lighter and darker rock, dark maria,
 // craters of every size down to a few pixels, sometimes volcanoes and canyons, all of it lit with bump-mapped relief. Where the rock
 // is hot enough it melts: glowing cracks first, then lava lakes in the lowlands.
-// Some of the cooler ones carry ice: caps on the poles and the nightside whose glaciers reach down
+// Some of the cooler ones carry ice: caps on the poles whose glaciers reach down
 // the lowlands, or a shell all over, crossed by long cracks and
 // patches of broken plates, after Europa and Enceladus. Real ice could not last on worlds this hot;
 // it is there for its looks, but never where the rock is molten.
@@ -203,9 +203,15 @@ vec3 srfBlackbody(float t) {
 /** How brightly a surface at temperature t (K) glows: dimly red from 1000 K, bright by 3500 K. */
 float srfGlowStrength(float t) { return 1.2 * pow(smoothstep(1000.0, 3500.0, t), 2.0); }
 
-/** Local temperature: on a tidally locked planet hottest under the star, coolest on the nightside. */
+/**
+ * Local temperature: on a tidally locked planet hottest under the star, coolest on the nightside.
+ * Under polar caps it is always cold enough for ice.
+ */
 float srfTemperature(vec3 n) {
-  return uDayside > 0.5 ? uTemperature * mix(0.75, 1.3, sqrt(max(n.x, 0.0))) : uTemperature;
+  if (uDayside < 0.5) return uTemperature;
+  float t = uTemperature * mix(0.75, 1.3, sqrt(max(n.x, 0.0)));
+  bool caps = uIceEdge >= 0.0 && uIceEdge < 1.5;
+  return caps ? mix(t, min(t, 1200.0), smoothstep(uIceEdge - 0.25, uIceEdge - 0.05, abs(n.y))) : t;
 }
 
 /** The palette at a point: that of its part of the planet, with ragged borders between them. */
@@ -257,7 +263,7 @@ float srfLineae(vec3 p) {
 
 /** Covers the rock of colour col with ice where it is cold; changes srfHeight to that of the ice. */
 vec3 srfIce(vec3 n, vec3 col, float land, float detail, float t) {
-  float cold = uDayside > 0.5 ? max(abs(n.y), -n.x) : abs(n.y);
+  float cold = abs(n.y);
   // Ice reaches farther down the lowlands, as glaciers, than over high ground.
   float cover = cold - uIceEdge - 0.5 * land - 0.15 * detail;
   float ice = smoothstep(0.0, 0.03 + srfFootprint, cover) * (1.0 - smoothstep(1350.0, 1550.0, t));
@@ -501,12 +507,15 @@ const longitude = (k: number) => (k === 0 ? rand(-1.2, 1.2) : rand(0, 2 * Math.P
 const NO_ICE = 2;
 /** Picks where the ice of a rocky body starts: see uIceEdge. */
 function iceEdge(body: Body): number {
-  const planet = body.kind === 'planet';
-  // Hotter bodies are molten all over, or, planets, all over but for the nightside.
-  if (body.temperature > (planet ? 1700 : 1400)) return NO_ICE;
   const kind = Math.random();
-  // A planet's dayside is hotter than its mean, so only cooler ones can be icy all over.
-  if (kind < 0.35 && body.temperature < (planet ? 1100 : 1400)) return -1;
+  if (body.kind === 'planet') {
+    // The dayside is hotter than the mean, so only cooler planets can be icy all over.
+    if (kind < 0.15 && body.temperature < 1100) return -1;
+    // The hottest are molten all over; the rest often have polar caps.
+    return kind < 0.75 && body.temperature < 2600 ? rand(0.65, 0.88) : NO_ICE;
+  }
+  if (body.temperature > 1400) return NO_ICE;
+  if (kind < 0.35) return -1;
   return kind < 0.75 ? rand(0.45, 0.8) : NO_ICE;
 }
 
@@ -542,9 +551,11 @@ interface Contrast {
   low: number;
   high: number;
 }
+/** Chance that the dark, or the light, shade of a body has a hue of its own. */
+const OWN_HUE_CHANCE = 0.12;
 function randomContrast(giant: boolean): Contrast {
-  // Every other shade gets a hue of its own, the rest stay close to the body's colour.
-  const hue = () => (Math.random() < 0.5 ? rand(0.08, 0.35) * (Math.random() < 0.5 ? -1 : 1) : rand(-0.04, 0.04));
+  // Few shades get a hue of their own, so most bodies are of one main colour.
+  const hue = () => (Math.random() < OWN_HUE_CHANCE ? rand(0.08, 0.35) * (Math.random() < 0.5 ? -1 : 1) : rand(-0.04, 0.04));
   return {
     lowHue: hue(),
     highHue: hue(),
@@ -552,14 +563,33 @@ function randomContrast(giant: boolean): Contrast {
     high: giant ? rand(0.35, 0.8) : rand(0.1, 0.5),
   };
 }
+/** Belts of a pale green gas giant are at least this bright, relative to its colour, or they look plain green. */
+const MIN_PALE_GREEN_LOW = 0.55;
+/** Turns a colour of a gas giant, if green, into the pale green they may have; returns whether it was. */
+function paleGreen(color: THREE.Color): boolean {
+  const { h, s, l } = color.getHSL({ h: 0, s: 0, l: 0 }, THREE.SRGBColorSpace);
+  if (h <= GREEN_HUES[0] || h >= GREEN_HUES[1]) return false;
+  const { hue, saturation, lightness } = PALE_GREEN;
+  color.setHSL(
+    THREE.MathUtils.clamp(h, hue[0], hue[1]),
+    Math.min(s, saturation[1]),
+    Math.max(l, lightness[0]),
+    THREE.SRGBColorSpace,
+  );
+  return true;
+}
 /** Darkest, middle and lightest shade of a surface of the given colour. */
-function shades(color: number, contrast: Contrast): [THREE.Color, THREE.Color, THREE.Color] {
+function shades(color: number, contrast: Contrast, giant: boolean): [THREE.Color, THREE.Color, THREE.Color] {
   const base = new THREE.Color(color);
-  return [
-    base.clone().offsetHSL(contrast.lowHue, 0, 0).multiplyScalar(contrast.low),
-    base,
-    base.clone().offsetHSL(contrast.highHue, 0, 0).lerp(WHITE, contrast.high),
-  ];
+  const low = base.clone().offsetHSL(contrast.lowHue, 0, 0);
+  const high = base.clone().offsetHSL(contrast.highHue, 0, 0);
+  let dark = contrast.low;
+  if (giant) {
+    // The shift may have turned them green.
+    if (paleGreen(low)) dark = Math.max(dark, MIN_PALE_GREEN_LOW);
+    paleGreen(high);
+  }
+  return [low.multiplyScalar(dark), base, high.lerp(WHITE, contrast.high)];
 }
 const randomColor = (saturation: number, lightness: number) =>
   new THREE.Color().setHSL(Math.random(), saturation, lightness, THREE.SRGBColorSpace);
@@ -570,9 +600,9 @@ export function surfaceMaterial(body: Body): THREE.Material {
 
   const giant = isGiant(body);
   const contrast = randomContrast(giant);
-  const [low, mid, high] = shades(body.color, contrast);
+  const [low, mid, high] = shades(body.color, contrast, giant);
   const parts = colorParts(body.otherColors.length, giant);
-  const partShades = parts.map((_, k) => shades(body.otherColors[k] ?? body.color, contrast));
+  const partShades = parts.map((_, k) => shades(body.otherColors[k] ?? body.color, contrast, giant));
   const uniforms = {
     uGiant: { value: giant ? 1 : 0 },
     uSeed: { value: new THREE.Vector3(rand(0, 100), rand(0, 100), rand(0, 100)) },
@@ -624,6 +654,7 @@ export function surfaceMaterial(body: Body): THREE.Material {
       uniforms.uStormColors.value[k] = isGreat
         ? Math.random() < 0.4 ? mid.clone().lerp(new THREE.Color(0xd9583a), 0.65) : randomColor(0.5, rand(0.35, 0.75))
         : Math.random() < 0.75 ? high.clone().lerp(WHITE, 0.5) : low.clone();
+      if (isGreat) paleGreen(uniforms.uStormColors.value[k]);
     }
   }
   // An ice shell buries whatever relief the rock has.

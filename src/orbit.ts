@@ -39,9 +39,14 @@ const TIDE_LIFT = 0.25;
 export const TURN_RATE = (10 * Math.PI) / 180;
 /** The time a pilot gets to settle on a new direction, beyond the turn itself, real seconds. */
 export const SETTLE = 2;
+/**
+ * The pilot starts and stops the engine this much later than told, real seconds. So the guidance tells it this
+ * much earlier, and counts on what the engine still does, or does not do yet, until the pilot reacts.
+ */
+export const REACTION = 0.3;
 /** Burns are at least this long, real seconds, or this fraction of what the orbital speed takes. */
-const MIN_BURN = 0.25;
-const MIN_BURN_FRACTION = 0.1;
+const MIN_BURN = 0.4;
+const MIN_BURN_FRACTION = 0.15;
 /** A burn not finished this long after it should be, real seconds, is planned anew. */
 const GRACE = 1;
 /** With the periapsis below this altitude the ship is about to crash. */
@@ -52,14 +57,15 @@ const PILOT_ANGLE = (1.5 * Math.PI) / 180;
 /** Steps between looks for a trim, and the least time to the periapsis, real seconds, to wait for one. */
 const WAIT = 60;
 const LAST_TRIM = 25;
-/** Steps after a burn before planning the next one: the pilot lets go of the engine a little late. */
-const QUIET = 15;
+/** Steps after the engine stops before planning the next burn: the pilot may let go of it a little late. */
+const QUIET = 12;
 /** Getting away from the target this many radii from it, the ship is lost to it: it has to fly there again. */
 const LOST = 6;
 /** Steps ahead for which the free fall is kept, to tell what the engine did since. */
 const MEMORY = 64;
 
 const STEPS_PER_SECOND = 1 / STEP_SECONDS;
+const REACTION_STEPS = Math.round(REACTION * STEPS_PER_SECOND);
 
 interface Vec extends Array<number> {}
 const dot3 = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -140,8 +146,8 @@ export class OrbitInsertion {
     this.mass = Float64Array.from(bodies, (b) => b.mass);
   }
 
-  /** hill: the target's Hill radius. */
-  begin(target: number, hill: number): void {
+  /** hill: the target's Hill radius; step: now; engine: whether the engine fires. */
+  begin(target: number, hill: number, step: number, engine: boolean): void {
     this.target = target;
     this.mu = G * this.bodies[target].mass;
     this.radius = this.bodies[target].radius;
@@ -151,7 +157,8 @@ export class OrbitInsertion {
     this.burn = null;
     this.retry = 0;
     this.survey = 0;
-    this.quiet = this.step = 0;
+    this.step = 0;
+    this.quiet = engine ? step + REACTION_STEPS + QUIET : 0;
     this.fallStep = -Infinity;
   }
 
@@ -173,12 +180,14 @@ export class OrbitInsertion {
       const { burn } = this;
       this.aim = burn.direction;
       const perStep = this.thrust * this.dt;
-      // The pilot sees this a frame or so late.
-      const remaining = (burn.gain - burn.gained) / perStep - 1.5;
+      // Told to fire at told, the pilot does after REACTION; told to stop now, too: what the engine
+      // does until then is as good as done.
+      const told = burn.start - REACTION_STEPS;
+      const remaining = (burn.gain - burn.gained) / perStep - Math.max(0, Math.min(REACTION_STEPS, step - told));
       const late = step - burn.start - burn.steps;
       if (remaining > 0 && late < Math.max(burn.steps, GRACE * STEPS_PER_SECOND)) {
-        this.fire = step >= burn.start;
-        this.change = this.fire ? remaining : burn.start - step;
+        this.fire = step >= told;
+        this.change = this.fire ? remaining : told - step;
         this.left = Math.max(0, burn.start + burn.steps - step);
         // Well before it, see now and then whether it is needed, and whether the ship gets there.
         if (burn.start - step < WAIT || step < this.survey) return 'flying';
@@ -189,7 +198,7 @@ export class OrbitInsertion {
       } else {
         this.burn = null;
         // Until the pilot has let go of the engine, there is no telling where the ship will go.
-        this.quiet = step + QUIET;
+        this.quiet = step + REACTION_STEPS + QUIET;
       }
       this.retry = this.survey = 0;
     }
@@ -283,7 +292,7 @@ export class OrbitInsertion {
     const start = this.step + Math.max(0, Math.round(centre - steps / 2));
     this.burn = { direction, start, steps, gain, gained: 0 };
     this.aim = direction;
-    this.change = start - this.step;
+    this.change = Math.max(0, start - REACTION_STEPS - this.step);
   }
 
   /** The way across the orbit's plane that is nearer to the main axis. */

@@ -42,9 +42,21 @@ const PANTHEONS: string[][] = [
   // Finnish
   ['Ukko', 'Akka', 'Ilmatar', 'Tapio', 'Mielikki', 'Ahti', 'Vellamo', 'Tuoni', 'Tuonetar', 'Kalma',
     'Pellervo', 'Hiisi', 'Kuutar', 'Otso'],
+  // Inca
+  ['Viracocha', 'Inti', 'Mama Quilla', 'Pachamama', 'Pachacamac', 'Illapa', 'Mama Cocha',
+    'Mama Sara', 'Supay', 'Kon', 'Urcuchillay', 'Axomamma', 'Chasca', 'Ekeko'],
+  // Canaanite and Phoenician
+  ['El', 'Baal', 'Asherah', 'Anat', 'Astarte', 'Yam', 'Mot', 'Dagon', 'Resheph', 'Shapash',
+    'Yarikh', 'Kothar', 'Eshmun', 'Melqart', 'Tanit'],
+  // Polynesian, mostly by their Maori names
+  ['Tangaroa', 'Tane', 'Rongo', 'Tu', 'Tawhiri', 'Rangi', 'Papa', 'Haumia', 'Ruaumoko', 'Whiro',
+    'Hina', 'Maui', 'Pele', 'Hiro', 'Oro'],
+  // Japanese
+  ['Amaterasu', 'Tsukuyomi', 'Susanoo', 'Izanagi', 'Izanami', 'Inari', 'Raijin', 'Fujin',
+    'Hachiman', 'Ebisu', 'Kagutsuchi', 'Ryujin', 'Takemikazuchi', 'Uzume', 'Sarutahiko', 'Omoikane'],
 ];
 
-/** At least as many as a system can have moons (4 per planet). */
+/** At least as many as a system can have moons (5 per planet). */
 const NOVEL_CHARACTERS = [
   'Ahab', 'Ishmael', 'Queequeg', 'Gatsby', 'Holden', 'Raskolnikov', 'Sonya', 'Myshkin', 'Natasha',
   'Pierre', 'Levin', 'Oblomov', 'Bazarov', 'Pechorin', 'Margarita', 'Woland', 'Azazello', 'Emma',
@@ -55,6 +67,16 @@ const NOVEL_CHARACTERS = [
   'Alice', 'Gregor', 'Siddhartha', 'Aureliano', 'Ursula', 'Meursault', 'Gavroche', 'Svejk', 'Tess',
   'Bathsheba', 'Kurtz', 'Marlow', 'Yossarian', 'Ignatius', 'Atticus', 'Scout', 'Karenina',
   'Rastignac', 'Zorba', 'Orlando', 'Chichikov', 'Akaky', 'Ophelia', 'Hester',
+  'Vronsky', 'Bolkonsky', 'Karamazov', 'Alyosha', 'Stavrogin', 'Zhivago', 'Behemoth',
+  'Bender', 'Onegin', 'Lensky', 'Taras', 'Marmeladov', 'Starbuck', 'Stubb',
+  'Daisy', 'Joad', 'Santiago', 'Sawyer', 'Tarzan', 'Hawkeye', 'Uncas',
+  'Copperfield', 'Micawber', 'Magwitch', 'Bennet', 'Wickham', 'Knightley', 'Dashwood', 'Eyre',
+  'Cathy', 'Moreau', 'Griffin', 'Jekyll', 'Hyde', 'Sherlock', 'Watson', 'Moriarty', 'Poirot',
+  'Marple', 'Jeeves', 'Wooster', 'Dalloway', 'Dedalus', 'Winston', 'Rebecca', 'Rowena',
+  'Milady', 'Rochefort', 'Mercedes', 'Fantine', 'Swann', 'Albertine', 'Nana', 'Sorel', 'Emile',
+  'Aronnax', 'Conseil', 'Paganel', 'Pantagruel', 'Gargantua', 'Mephisto', 'Lotte', 'Castorp',
+  'Settembrini', 'Joseph K', 'Harry Haller', 'Pinocchio', 'Geppetto', 'Melquiades', 'Remedios',
+  'Pedro Paramo', 'Genji', 'Murasaki', 'Wukong', 'Okonkwo',
 ];
 
 /** Hands out names for one system; every name it returns is different. */

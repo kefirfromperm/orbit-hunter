@@ -4,17 +4,27 @@ import { hitTime } from './collision';
 import { Ephemeris } from './ephemeris';
 import { apsides, G, NBody } from './physics';
 import { Ship, type Autopilot, type ShipInput } from './ship';
+import { pushAcceleration } from './approach';
 import { planetRings } from './rings';
 import { Lasers } from './lasers';
 import { EngineSound } from './sound';
 import { PATH_CAPACITY, tooHeavy } from './guidance';
 import { surfaceMaterial } from './surface';
+import { aimLasers, Detector, Explosion, impactSprite, inDirectView } from './base';
+import type { AlienBase } from './baseDamage';
+import { createBases } from './baseDesigns';
 import { Path, SAMPLE_STEPS, sampleCapacity, sampleStep, type PathStyle } from './trajectory';
 import type { Setup } from './worker';
 import { GuidanceClient, PathPredictor } from './workers';
+import terminalFont from './fonts/VT323-Regular.woff?inline';
+
+// The font is inlined in the bundle, so that it also loads when the page is opened from disk.
+const vt323 = new FontFace('VT323', `url(${terminalFont})`);
+document.fonts.add(vt323);
+vt323.load().catch((error) => console.error('The terminal font did not load:', error));
 
 /** Bodies far from the camera are drawn no smaller than this many pixels in radius. */
-const MIN_PIXEL_RADIUS: Record<Kind, number> = { star: 4, planet: 2.5, moon: 1.5 };
+const MIN_PIXEL_RADIUS: Record<Kind, number> = { star: 4, planet: 2.5, moon: 1.5, base: 1.5 };
 /** The ship starts at rest this many outermost-planet distances from the barycentre. */
 const START_DISTANCE = 2;
 /**
@@ -37,8 +47,8 @@ const KM_PER_AU = 149597870.7;
 /** Gap between a body's disc and its label, pixels. */
 const LABEL_GAP = 6;
 /** Size of a label character, pixels; must match the .label font in index.html. */
-const LABEL_CHAR_WIDTH = 6.7;
-const LABEL_LINE_HEIGHT = 13;
+const LABEL_CHAR_WIDTH = 6.4;
+const LABEL_LINE_HEIGHT = 14;
 /** Label numbers are rewritten once per this many frames, so they can be read. */
 const LABEL_TEXT_EVERY = 6;
 /** Discs at least this many pixels in radius keep labels off them. */
@@ -68,6 +78,12 @@ const PICK_PIXELS = 10;
 /** Size of the burn-direction marker, and the gap between a selected body's disc and its ring, pixels. */
 const AIM_PIXELS = 26;
 const RING_GAP_PIXELS = 6;
+/** The crosshair's size, pixels, as in index.html: the background is measured over this square. */
+const CROSSHAIR_PIXELS = 24;
+/** The crosshair turns black over a background brighter than the second, and light again below the first, 0..1. */
+const CROSSHAIR_BRIGHTNESS = [0.45, 0.55];
+/** Frames between the measurements: reading the picture back makes the GPU finish it first. */
+const CROSSHAIR_FRAMES = 6;
 /** The colour of the planned path, and of the marker when it is time to fire along it. */
 const GUIDE_COLOR = 0x7dff9a;
 /** The marker's colour when the ship is only to be turned there, the engine off, for the next burn. */
@@ -76,6 +92,12 @@ const GUIDE_NEAR = 1;
 const GUIDE_FAR = 0.3;
 /** With the main axis this close to the burn direction, in degrees, the engine should fire. */
 const ALIGNED_DEGREES = 5;
+/** The time the whole bar at the top stands for, seconds at the natural time speed, x1. */
+const BAR_SECONDS = 10;
+/** The detector's circle can be seen up to this fraction of its radius; its label begins there. */
+const CIRCLE_VISIBLE = 0.8;
+/** An alien base is shown instead of the detector's circle, and its label and caption detail the relative speed, only this close to it, AU. */
+const BASE_SIGHT = 1_000_000 / KM_PER_AU;
 /** Vertical field of view of the portrait of the selected body, degrees. */
 const PORTRAIT_FOV = 30;
 const EARTH_MASS = 3.00349e-6;
@@ -93,10 +115,8 @@ const ephemeris = new Ephemeris(
 
 // The ship starts at rest outside the system, a little above the planets' plane, facing the
 // barycentre (the origin).
-const ship = new Ship(
-  (THRUST_PER_INNER_GRAVITY * G * system.starMass) / system.innermostPlanetDistance ** 2,
-  STEP_SECONDS,
-);
+const shipThrust = (THRUST_PER_INNER_GRAVITY * G * system.starMass) / system.innermostPlanetDistance ** 2;
+const ship = new Ship(shipThrust, pushAcceleration(shipThrust, system.dt), STEP_SECONDS);
 const start = new THREE.Vector3(0, 0.3, 1)
   .normalize()
   .multiplyScalar(START_DISTANCE * system.outermostPlanetDistance);
@@ -121,6 +141,23 @@ const burnPredictor = new PathPredictor(setup);
 /** Guidance into an orbit around the body selected with the mouse. */
 const guidance = new GuidanceClient(setup, PATH_CAPACITY);
 
+/**
+ * The logarithmic depth buffer stores log2(1 + distance), which hardly changes below a distance of 1:
+ * here 1 AU, so that a whole alien base would share one depth step. Multiplying the distances by this,
+ * in every material's shader, keeps the depth precise from the near plane to the far one.
+ */
+const DEPTH_SCALE = 1e8;
+const CAMERA_NEAR = 1e-7;
+const CAMERA_FAR = 1e4;
+function patchChunk(name: 'logdepthbuf_vertex' | 'logdepthbuf_fragment', from: string, to: string): void {
+  if (!THREE.ShaderChunk[name].includes(from)) throw new Error(`three.js has changed its ${name}`);
+  THREE.ShaderChunk[name] = THREE.ShaderChunk[name].replace(from, to);
+}
+patchChunk('logdepthbuf_vertex', '1.0 + gl_Position.w', `1.0 + gl_Position.w * ${DEPTH_SCALE.toFixed(1)}`);
+// three.js divides by log2(1 + far); this makes it log2(1 + far * DEPTH_SCALE).
+patchChunk('logdepthbuf_fragment', 'logDepthBufFC * 0.5',
+  `logDepthBufFC * ${(0.5 * Math.log2(1 + CAMERA_FAR) / Math.log2(1 + CAMERA_FAR * DEPTH_SCALE)).toFixed(9)}`);
+
 // Rendering. The camera is the ship's cockpit, looking along the main axis.
 const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
 renderer.setPixelRatio(window.devicePixelRatio);
@@ -129,7 +166,7 @@ renderer.setScissorTest(true);
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(COCKPIT_FOV, window.innerWidth / window.innerHeight, 1e-7, 1e4);
+const camera = new THREE.PerspectiveCamera(COCKPIT_FOV, window.innerWidth / window.innerHeight, CAMERA_NEAR, CAMERA_FAR);
 
 /** Only the cockpit's camera sees this layer. */
 const COCKPIT_LAYER = 1;
@@ -201,8 +238,13 @@ const sphere = new THREE.SphereGeometry(1, 128, 64);
 /** A star's light: only tinted with its colour, or planets of other colours would look black. */
 const starLight = (star: Body) =>
   new THREE.PointLight(new THREE.Color(star.color).lerp(new THREE.Color(0xffffff), 0.7), 3.3, 0, 0);
+const baseIndices = bodies.flatMap((b, i) => (b.kind === 'base' ? [i] : []));
+const alienBases = createBases(baseIndices.length).map(({ name, alien }, k) => {
+  bodies[baseIndices[k]].name = name;
+  return alien;
+});
 const meshes = bodies.map((b, i) => {
-  const mesh = new THREE.Mesh(sphere, surfaceMaterial(b));
+  const mesh = b.kind === 'base' ? alienBases[baseIndices.indexOf(i)].mesh : new THREE.Mesh(sphere, surfaceMaterial(b));
   if (b.kind === 'star') mesh.add(starLight(b));
   const rings = planetRings(bodies, i);
   if (rings) mesh.add(rings);
@@ -218,6 +260,126 @@ const bodyPaths = bodies.map(
   (b) => new Path(scene, sampleCapacity(ephemeris.length), { color: b.color, near: BODY_PATH_NEAR, far: BODY_PATH_FAR }),
 );
 const paths = [coastPath, burnPath, ...bodyPaths];
+
+/**
+ * The alien bases. Far off, the detector's circle shows roughly where a base's signal comes from, while no
+ * body is in the way. Within BASE_SIGHT the circle goes and the base is located: drawn, labelled and open to selection. While selected it
+ * stays so behind other bodies, too, but farther off it is lost, and the guidance to it.
+ */
+interface BaseState {
+  /** Its index in the bodies. */
+  index: number;
+  alien: AlienBase;
+  detector: Detector;
+  signal: boolean;
+  located: boolean;
+  destroyed: boolean;
+}
+const bases: BaseState[] = baseIndices.map((index, k) => {
+  const detector = new Detector(start.length());
+  scene.add(detector.mesh);
+  return { index, alien: alienBases[k], detector, signal: false, located: false, destroyed: false };
+});
+/** The base at an index of the bodies; undefined for other bodies. */
+const baseAt = (i: number): BaseState | undefined => bases[baseIndices.indexOf(i)];
+/** Whether a body can be seen, picked and hit; a base only once located, and not once destroyed. */
+const isShown = (i: number) => baseAt(i)?.located ?? true;
+const isDestroyed = (i: number) => baseAt(i)?.destroyed ?? false;
+const allDestroyed = () => bases.every((base) => base.destroyed);
+let pathsShown = true;
+const explosion = new Explosion();
+scene.add(explosion.group, explosion.light);
+/** The base that is blowing up, or did last. */
+let exploding: BaseState | null = null;
+/** Where the lasers burn into a base, while they do. */
+const impact = impactSprite();
+scene.add(impact);
+const victory = document.getElementById('victory')!;
+
+/** Call every frame, seconds long, once the meshes are in place. */
+function updateBases(seconds: number): void {
+  for (const base of bases) {
+    const { index, alien, detector } = base;
+    const at = meshes[index].position, d = at.length();
+    base.signal = !base.destroyed && inDirectView(bodies, index, ship.pos, ephemeris.positions, ephemeris.offset(0));
+    if (selected === index && d >= BASE_SIGHT) select(null);
+    base.located = !base.destroyed && (selected === index || (base.signal && d < BASE_SIGHT));
+    // Once it is destroyed, its parts fly off through the explosion.
+    meshes[index].visible = base.located || (base === exploding && !explosion.over);
+    bodyPaths[index].visible = pathsShown && base.located;
+    detector.update(base.signal && d >= BASE_SIGHT ? at : null, bodies[index].radius, seconds);
+    alien.update(seconds);
+  }
+  if (!exploding) return;
+  explosion.update(meshes[exploding.index].position, seconds);
+  if (allDestroyed() && explosion.over) win();
+}
+
+const toBase = new THREE.Vector3();
+const toBaseFrame = new THREE.Quaternion();
+/**
+ * The lasers fire for one step: they heat the part of the nearest base they hit until it breaks off,
+ * and overload the energy centre, once they get through to it, until the whole base blows up.
+ */
+function shootBases(): void {
+  const pos = ephemeris.positions, now = ephemeris.offset(0), axis = ship.mainAxis(mainAxis);
+  let target: BaseState | null = null, aim: ReturnType<typeof aimLasers> = null, nearest = Infinity;
+  for (const base of bases) {
+    if (base.destroyed) continue;
+    const p = now + 3 * base.index;
+    toBase.set(pos[p] - ship.pos[0], pos[p + 1] - ship.pos[1], pos[p + 2] - ship.pos[2]);
+    const d = toBase.length();
+    if (d >= nearest) continue;
+    const found = aimLasers(axis, toBase, bodies[base.index].radius);
+    if (!found || !inDirectView(bodies, base.index, ship.pos, pos, now)) continue;
+    target = base; aim = found; nearest = d;
+  }
+  if (!target || !aim) return;
+  const { index, alien } = target, { radius } = bodies[index], p = now + 3 * index;
+  toBase.set(pos[p] - ship.pos[0], pos[p + 1] - ship.pos[1], pos[p + 2] - ship.pos[2]);
+  toBaseFrame.copy(meshes[index].quaternion).invert();
+  const ray = new THREE.Ray(
+    toBase.clone().negate().divideScalar(radius).applyQuaternion(toBaseFrame),
+    aim.direction.clone().applyQuaternion(toBaseFrame),
+  );
+  const hit = alien.shoot(ray, STEP_SECONDS, aim.helped);
+  if (!hit) return;
+  impact.visible = true;
+  impact.position.copy(aim.direction).multiplyScalar(hit.distance * radius);
+  impact.scale.setScalar(radius * (0.2 + 0.12 * Math.random()));
+  if (hit.broke) sound.explosion(0.35);
+  if (!hit.destroyed) return;
+  target.destroyed = true;
+  exploding = target;
+  impact.visible = false;
+  if (selected === index) select(null);
+  alien.blowUp();
+  explosion.start(nearest, radius);
+  sound.explosion(1.8);
+}
+
+/** The pilot destroyed the last base and has seen it blow up: the game ends, won. */
+function win(): void {
+  ended = true;
+  held.clear();
+  coastPath.visible = burnPath.visible = false;
+  updateGuide();
+  sound.update(false, 0);
+  lasers.update(false, 0);
+  victory.style.display = '';
+  document.getElementById('crosshair')!.style.display = 'none';
+}
+
+/** The detector's line in the HUD. */
+function baseStatus(): string {
+  const left = bases.filter((base) => !base.destroyed);
+  if (left.length === 0) return '<span class="done">all alien bases destroyed</span>';
+  const located = left.find((base) => base.located), signals = left.filter((base) => base.signal).length;
+  const seen = located
+    ? `<span class="signal">${bodies[located.index].name} located${selected === located.index ? '' : ': click it'}</span>`
+    : signals > 0 ? `<span class="signal">${signals} alien signal${signals > 1 ? 's' : ''}, see the red circles</span>` : 'no signal';
+  return `${seen}  (${left.length} of ${bases.length} bases left)`;
+}
 
 /** A marker drawn on a canvas: a sprite of constant size on screen, always on top. */
 function markerSprite(draw: (ctx: CanvasRenderingContext2D, size: number) => void): THREE.Sprite {
@@ -294,16 +456,34 @@ function offAim(): number {
 
 /** Whether the engine should fire now: it is time to, and the ship points the right way. */
 const engineOn = () => guidance.fire && offAim() <= ALIGNED_DEGREES;
+/** Whether the maneuvering thrusters should push now. */
+const pushOn = () => guidance.push !== 0 && offAim() <= ALIGNED_DEGREES;
+
+/**
+ * The bar at the top: the time left until the engine is to be started or stopped, green while it
+ * should fire and yellow while it should not. The whole bar is BAR_SECONDS; it stays full while
+ * there is more time than that, or the time is not known.
+ */
+const burnBar = document.getElementById('burn')!;
+const burnFill = burnBar.querySelector<HTMLDivElement>('.fill')!;
+
+function updateBurnBar(steering: boolean): void {
+  burnBar.style.display = steering ? '' : 'none';
+  if (!steering) return;
+  burnFill.style.transform = `scaleX(${Math.min(1, naturalSeconds(guidance.change) / BAR_SECONDS)})`;
+  burnBar.classList.toggle('on', engineOn() || pushOn());
+}
 
 /** Shows the guidance's solution: the marker along the burn direction and the planned path. */
 function updateGuide(): void {
-  const steering = !crashed && (guidance.status === 'ok' || guidance.status === 'brake');
+  const steering = !ended && (guidance.status === 'ok' || guidance.status === 'brake' || guidance.status === 'evade');
   aimMarker.visible = steering;
-  aimMarker.material.color.set(engineOn() ? GUIDE_COLOR : TURN_COLOR);
+  updateBurnBar(steering);
+  aimMarker.material.color.set(engineOn() || pushOn() ? GUIDE_COLOR : TURN_COLOR);
   // Any distance inside the far plane does: the marker keeps its size and is drawn on top.
   const [dx, dy, dz] = guidance.direction;
   aimMarker.position.set(dx, dy, dz);
-  // Braking has no path to show.
+  // Braking, evading and the approach to a base have no path to show.
   if (!steering || guidance.status !== 'ok') {
     guideGeometry.setDrawRange(0, 0);
     return;
@@ -362,6 +542,7 @@ function updateHud(): void {
     `yaw    ${degPerSecond(w.y)}\n` +
     `roll   ${degPerSecond(w.z)}${AUTOPILOT_LABEL[ship.autopilot]}\n` +
     `time   ${paused ? '   paused' : `x${timeWarp}`.padStart(9)}      (${paused ? 'P resumes' : '+ and - change, P pauses'})\n` +
+    `detector  ${baseStatus()}\n` +
     `<span class="hint">${selected === null ? 'click a body to fly to it' : 'Esc drops the target'}</span>`;
 }
 
@@ -370,10 +551,12 @@ function updateHud(): void {
  * (escape) cosmic velocity at the body's surface, the ship's speed relative to the body, and the
  * periapsis and apoapsis of the ship's orbit around the body alone (the two-body problem).
  * Bodies that pull the ship harder get their label first, to the right of the body or else to its
- * left; a label that would cover one of those, a large disc, a monitor or the HUD is hidden.
+ * left; a label that would cover one of those, a large disc, a monitor or the HUD is hidden. The
+ * alien base comes first and may cover discs: before it is located, the signal's rough distance
+ * beside the detector's circle, then its distance and speed.
  */
 interface Rect { left: number; top: number; width: number; height: number }
-interface Label { el: HTMLDivElement; info: HTMLSpanElement; width: number; height: number; shown: boolean }
+interface Label { el: HTMLDivElement; name: HTMLElement; info: HTMLSpanElement; width: number; height: number; shown: boolean }
 const labels: Label[] = bodies.map((b, i) => {
   const el = document.createElement('div');
   el.className = `label ${b.kind}`;
@@ -383,16 +566,32 @@ const labels: Label[] = bodies.map((b, i) => {
   el.append(name, info);
   el.addEventListener('click', (e) => {
     e.stopPropagation();
-    select(i);
+    // The detector's circle is labelled too, but where in it to fly is not known yet.
+    if (isShown(i)) select(i);
   });
   document.body.appendChild(el);
-  return { el, info, width: 0, height: 0, shown: true };
+  return { el, name, info, width: 0, height: 0, shown: true };
 });
 
 const formatSpeed = (kmS: number) => kmS.toFixed(kmS < 1 ? 3 : kmS < 100 ? 2 : 1);
 /** Distance in km, digits grouped by three: 384 400 km. */
 const formatDistance = (au: number) =>
   `${Math.round(au * KM_PER_AU).toString().replace(/\B(?=(\d{3})+$)/g, ' ')} km`;
+
+/**
+ * The relative speed near the alien base, split into the parts along and across the line to it.
+ * r and v: the ship's position and velocity relative to the base, AU and AU/year.
+ */
+function baseSpeedLines(r: number[], v: number[]): string[] {
+  const d = Math.hypot(r[0], r[1], r[2]);
+  if (d > BASE_SIGHT) return [];
+  const away = (r[0] * v[0] + r[1] * v[1] + r[2] * v[2]) / d;
+  const across = Math.sqrt(Math.max(0, v[0] ** 2 + v[1] ** 2 + v[2] ** 2 - away * away));
+  return [
+    `${away > 0 ? 'receding' : 'closing '} ${formatSpeed(Math.abs(away) * KM_S_PER_AU_YEAR)} km/s`,
+    `sideways ${formatSpeed(across * KM_S_PER_AU_YEAR)} km/s`,
+  ];
+}
 
 const overlaps = (a: Rect, b: Rect) =>
   a.left < b.left + b.width && b.left < a.left + a.width &&
@@ -413,7 +612,9 @@ function updateLabels(): void {
   const occupied: Rect[] = monitors.map((m) => m.rect);
   const hudRect = corner.getBoundingClientRect();
   occupied.push({ left: hudRect.left, top: hudRect.top, width: hudRect.width, height: hudRect.height });
+  if (burnBar.style.display !== 'none') occupied.push(burnBar.getBoundingClientRect());
   if (warningShown) occupied.push(warning.getBoundingClientRect());
+  const panels = occupied.length;
   camera.updateMatrixWorld();
   const perPixel = worldPerPixelPerDistance(camera.fov, H);
   const vel = ephemeris.velocity;
@@ -423,19 +624,30 @@ function updateLabels(): void {
     const d = meshes[i].position.length();
     pull[i] = bodies[i].mass / (d * d);
     screenX[i] = screenY[i] = screenR[i] = NaN;
-    projected.copy(meshes[i].position).applyMatrix4(camera.matrixWorldInverse);
+    // Until the base is located, its label describes the signal, beside the detector's circle.
+    const base = baseAt(i), signalOnly = base !== undefined && !base.located;
+    if (signalOnly && !base.signal) continue;
+    if (base) pull[i] = 1e30 / d; // the labels that matter most
+    projected.copy(signalOnly ? base.detector.mesh.position : meshes[i].position).applyMatrix4(camera.matrixWorldInverse);
     if (projected.z >= 0) continue; // behind
     projected.applyMatrix4(camera.projectionMatrix);
     const x = ((projected.x + 1) / 2) * W, y = ((1 - projected.y) / 2) * H;
     if (x < 0 || x > W || y < 0 || y > H) continue;
+    if (signalOnly) {
+      // The circle is drawn at distance 1; its outer part has dissolved.
+      screenX[i] = x; screenY[i] = y; screenR[i] = (CIRCLE_VISIBLE * base.detector.mesh.scale.x) / perPixel;
+      continue;
+    }
     const r = Math.max(MIN_PIXEL_RADIUS[bodies[i].kind], bodies[i].radius / (perPixel * d));
     screenX[i] = x; screenY[i] = y; screenR[i] = r;
     if (r >= LABEL_BLOCKING_DISC) occupied.push({ left: x - r, top: y - r, width: 2 * r, height: 2 * r });
   }
+  // The base's label may cover discs: a base in front of its planet must be seen too.
+  const discs = occupied.splice(panels);
   labelOrder.sort((a, b) => pull[b] - pull[a]);
 
   for (const i of labelOrder) {
-    const body = bodies[i], label = labels[i];
+    const body = bodies[i], label = labels[i], base = baseAt(i);
     const d = meshes[i].position.length();
     if (refreshText) {
       const v1 = Math.sqrt((G * body.mass) / body.radius) * KM_S_PER_AU_YEAR;
@@ -445,7 +657,15 @@ function updateLabels(): void {
       const vx = ship.vel[0] - vel[3 * i], vy = ship.vel[1] - vel[3 * i + 1], vz = ship.vel[2] - vel[3 * i + 2];
       const rel = Math.hypot(vx, vy, vz) * KM_S_PER_AU_YEAR;
       const { periapsis, apoapsis } = apsides(G * body.mass, rx, ry, rz, vx, vy, vz);
-      const lines = [
+      const name = base && !base.located ? 'Alien signal' : body.name;
+      label.name.textContent = name;
+      const lines = base && !base.located ? [
+        `dist ~${formatDistance(Number((d * KM_PER_AU).toPrecision(2)) / KM_PER_AU)}`,
+      ] : base ? [
+        `dist ${formatDistance(d)}`,
+        `rel ${formatSpeed(rel)} km/s`,
+        ...baseSpeedLines([rx, ry, rz], [vx, vy, vz]),
+      ] : [
         `radius ${formatDistance(body.radius)}`,
         `dist ${formatDistance(d)}`,
         `v1 ${formatSpeed(v1)}  v2 ${formatSpeed(v1 * Math.SQRT2)} km/s`,
@@ -454,7 +674,7 @@ function updateLabels(): void {
         `apo  ${apoapsis === Infinity ? '∞ (escape)' : formatDistance(apoapsis)}`,
       ];
       label.info.textContent = '\n' + lines.join('\n');
-      const chars = Math.max(body.name.length, ...lines.map((l) => l.length));
+      const chars = Math.max(name.length, ...lines.map((l) => l.length));
       label.width = chars * LABEL_CHAR_WIDTH;
       label.height = (lines.length + 1) * LABEL_LINE_HEIGHT;
     }
@@ -464,10 +684,14 @@ function updateLabels(): void {
     if (!Number.isNaN(x)) {
       // The name line is centred on the body's centre, beside its disc.
       const top = y - LABEL_LINE_HEIGHT / 2;
-      for (const left of [x + r + LABEL_GAP, x - r - LABEL_GAP - label.width]) {
+      const right = x + r + LABEL_GAP, leftOf = x - r - LABEL_GAP - label.width;
+      // The base's label covers a disc only when neither side is clear of them.
+      const places = [[right, false], [leftOf, false], ...(base ? [[right, true], [leftOf, true]] : [])] as [number, boolean][];
+      for (const [left, overDiscs] of places) {
         const rect = { left, top, width: label.width, height: label.height };
         if (left < 0 || left + rect.width > W || top + rect.height > H) continue;
         if (occupied.some((o) => overlaps(o, rect))) continue;
+        if (!overDiscs && discs.some((o) => overlaps(o, rect))) continue;
         occupied.push(rect);
         label.el.style.transform = `translate(${left.toFixed(1)}px, ${top.toFixed(1)}px)`;
         show = true;
@@ -504,6 +728,7 @@ function findCollision(): Collision | null {
   const pos = ephemeris.positions, now = ephemeris.offset(0);
   let hit: Collision | null = null;
   for (let i = 0; i < bodies.length; i++) {
+    if (isDestroyed(i)) continue;
     const i3 = 3 * i;
     const ax = beforeStep[i3], ay = beforeStep[i3 + 1], az = beforeStep[i3 + 2];
     const dx = ship.pos[0] - pos[now + i3] - ax;
@@ -527,7 +752,8 @@ const warningText = warning.querySelector('.cause')!;
 let warningShown = false;
 
 function updateWarning(engineFiring: boolean): void {
-  const impact = crashed ? null : (engineFiring ? burnPredictor : coastPredictor).impact(ephemeris.step);
+  let impact = ended || allDestroyed() ? null : (engineFiring ? burnPredictor : coastPredictor).impact(ephemeris.step);
+  if (impact && isDestroyed(impact.body)) impact = null;
   if (warningShown !== (impact !== null)) {
     warningShown = impact !== null;
     warning.style.display = warningShown ? '' : 'none';
@@ -540,12 +766,13 @@ function updateWarning(engineFiring: boolean): void {
   if (!paused) sound.alarm((impact.steps * STEP_SECONDS) / timeWarp);
 }
 
-let crashed = false;
+/** Whether the game is over, by a crash or a win: time stands still. */
+let ended = false;
 const gameOver = document.getElementById('gameover')!;
 
 /** Puts the ship on the body's surface where it hit, and ends the game there. */
 function crash({ body, at, speed }: Collision): void {
-  crashed = true;
+  ended = true;
   const p = ephemeris.offset(0) + 3 * body;
   const { radius } = bodies[body];
   const altitude = Math.max(WRECK_ALTITUDE * radius, WRECK_MIN_ALTITUDE_IN_NEAR * camera.near);
@@ -579,7 +806,7 @@ window.addEventListener('resize', () => {
 // Autopilot, which steers with the same keys: 5 stops all rotation, Home turns the nose along the
 // direction of motion and End against it, each then letting go. M mutes the sounds, T
 // hides and shows the bodies' paths. + and - speed time up and slow it down: x1, x2, x4, x8.
-// P pauses the game and resumes it. After a crash, Enter starts a new game in a new star system.
+// P pauses the game and resumes it. After a crash or a win, Enter starts a new game in a new star system.
 const sound = new EngineSound();
 let timeWarp = TIME_WARPS[0];
 let paused = false;
@@ -597,7 +824,8 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.code === 'KeyT') {
     if (!e.repeat) {
-      for (const path of bodyPaths) path.visible = !path.visible;
+      pathsShown = !pathsShown;
+      bodyPaths.forEach((path, i) => (path.visible = pathsShown && isShown(i)));
       updateBodyPaths();
     }
     return;
@@ -606,8 +834,8 @@ window.addEventListener('keydown', (e) => {
     select(null);
     return;
   }
-  if (crashed) {
-    // Not on repeat: the pilot may have crashed with the lasers firing.
+  if (ended) {
+    // Not on repeat: the game may have ended with the lasers firing.
     if (e.key === 'Enter' && !e.repeat) location.reload();
     return;
   }
@@ -748,6 +976,33 @@ function fitMeshes(view: THREE.PerspectiveCamera, heightPixels: number): void {
   }
 }
 
+const crosshair = document.getElementById('crosshair')!;
+let crosshairFrame = 0;
+let crosshairPixels = new Uint8Array(0);
+
+/**
+ * Makes the crosshair black over a light background. It is to be called right after the cockpit
+ * view is drawn: the picture is lost once the frame is shown.
+ */
+function updateCrosshair(): void {
+  if (ended || crosshairFrame++ % CROSSHAIR_FRAMES !== 0) return;
+  const gl = renderer.getContext();
+  const size = Math.round(CROSSHAIR_PIXELS * renderer.getPixelRatio());
+  const length = 4 * size * size;
+  if (crosshairPixels.length !== length) crosshairPixels = new Uint8Array(length);
+  const x = Math.round((gl.drawingBufferWidth - size) / 2);
+  const y = Math.round((gl.drawingBufferHeight - size) / 2);
+  gl.readPixels(x, y, size, size, gl.RGBA, gl.UNSIGNED_BYTE, crosshairPixels);
+  let sum = 0;
+  for (let k = 0; k < length; k += 4) {
+    sum += 0.2126 * crosshairPixels[k] + 0.7152 * crosshairPixels[k + 1] + 0.0722 * crosshairPixels[k + 2];
+  }
+  const brightness = sum / (255 * size * size);
+  // Two thresholds, so that it does not flicker on a background between them.
+  const [light, dark] = CROSSHAIR_BRIGHTNESS;
+  crosshair.classList.toggle('dark', brightness > (crosshair.classList.contains('dark') ? light : dark));
+}
+
 /** Draws the cockpit view over the whole window, then every monitor over its part of it. */
 function render(): void {
   const W = window.innerWidth, H = window.innerHeight;
@@ -755,6 +1010,7 @@ function render(): void {
   renderer.setViewport(0, 0, W, H);
   renderer.setScissor(0, 0, W, H);
   renderer.render(scene, camera);
+  updateCrosshair();
   for (const { camera: monitorCamera, rect } of monitors) {
     // WebGL counts y from the bottom.
     const y = H - rect.top - rect.height;
@@ -803,6 +1059,7 @@ function pickBody(clientX: number, clientY: number): number | null {
   const perPixel = worldPerPixelPerDistance(view.fov, rect.height);
   let best: number | null = null, bestGap = Infinity, bestDistance = Infinity;
   for (let i = 0; i < bodies.length; i++) {
+    if (!isShown(i)) continue;
     projected.copy(meshes[i].position).applyMatrix4(view.matrixWorldInverse);
     if (projected.z >= 0) continue;
     projected.applyMatrix4(view.projectionMatrix);
@@ -837,6 +1094,7 @@ for (const i of starIndices) {
   light.position.set(1000, 0, 0);
   portraitScene.add(light);
 }
+portraitScene.add(new THREE.PointLight(0xffffff, 0, 0, 0)); // the explosion's
 const portraitCamera = new THREE.PerspectiveCamera(PORTRAIT_FOV, 1, 0.01, 100);
 const PORTRAIT_VIEW = new THREE.Vector3(Math.cos(0.9), 0.35, Math.sin(0.9)).normalize();
 const targetPanel = document.getElementById('target')!;
@@ -849,7 +1107,7 @@ function showPortrait(i: number | null): void {
   portrait = null;
   targetPanel.style.display = i === null ? 'none' : '';
   if (i === null) return;
-  portrait = new THREE.Mesh(sphere, meshes[i].material);
+  portrait = new THREE.Mesh(meshes[i].geometry, meshes[i].material);
   let extent = 1;
   for (const child of meshes[i].children) {
     if (!(child instanceof THREE.Mesh)) continue;
@@ -863,9 +1121,12 @@ function showPortrait(i: number | null): void {
   portraitCamera.lookAt(0, 0, 0);
 }
 
+/** Real seconds that some simulated years take at the natural time speed, x1. */
+const naturalSeconds = (years: number) => (years / system.dt) * STEP_SECONDS;
+
 /** Real time, at the current time speed, that t simulated years take: "1 h 02 min", "3 min 07 s". */
 function formatDuration(years: number): string {
-  const seconds = ((years / system.dt) * STEP_SECONDS) / timeWarp;
+  const seconds = naturalSeconds(years) / timeWarp;
   if (!Number.isFinite(seconds)) return '∞';
   if (seconds < 60) return `${seconds.toFixed(seconds < 10 ? 1 : 0)} s`;
   const s = Math.floor(seconds % 60).toString().padStart(2, '0');
@@ -878,8 +1139,8 @@ function orbit(i: number): { period: number; around: string } | null {
   const body = bodies[i], pos = ephemeris.positions, vel = ephemeris.velocity, now = ephemeris.offset(0);
   let around: string, mu: number;
   const r = [0, 0, 0], v = [0, 0, 0];
-  if (body.kind === 'moon') {
-    const p = body.parent!;
+  if (body.parent !== null) {
+    const p = body.parent;
     around = bodies[p].name;
     mu = G * (bodies[p].mass + body.mass);
     for (let k = 0; k < 3; k++) {
@@ -911,7 +1172,7 @@ function orbit(i: number): { period: number; around: string } | null {
 }
 
 const formatMass = (kind: Kind, mass: number) =>
-  kind === 'star' ? `${mass.toFixed(3)} M☉` : `${(mass / EARTH_MASS).toPrecision(3)} M⊕ (Earth = 1)`;
+  kind === 'star' ? `${mass.toFixed(3)} Sun masses` : `${(mass / EARTH_MASS).toPrecision(3)} Earth masses`;
 
 let panelFrame = 0;
 const mainAxis = new THREE.Vector3();
@@ -920,8 +1181,8 @@ const mainAxis = new THREE.Vector3();
 function updatePanel(): void {
   if (selected === null || panelFrame++ % LABEL_TEXT_EVERY !== 0) return;
   const i = selected, body = bodies[i];
-  const kind = body.kind === 'moon'
-    ? `moon of ${bodies[body.parent!].name}`
+  const kind = body.parent !== null
+    ? `${body.kind === 'base' ? 'orbiting' : 'moon of'} ${bodies[body.parent].name}`
     : body.kind === 'planet' ? (isGiant(body) ? 'gas giant' : 'rocky planet') : 'star';
   const gravity = (G * body.mass) / body.radius ** 2;
   const v1 = Math.sqrt((G * body.mass) / body.radius) * KM_S_PER_AU_YEAR;
@@ -933,11 +1194,16 @@ function updatePanel(): void {
   const altitude = Math.hypot(r[0], r[1], r[2]) - body.radius;
   const rel = Math.hypot(v[0], v[1], v[2]) * KM_S_PER_AU_YEAR;
   const { periapsis, apoapsis } = apsides(G * body.mass, r[0], r[1], r[2], v[0], v[1], v[2]);
-  const moons = bodies.filter((b) => b.parent === i).length;
+  const moons = bodies.filter((b) => b.kind === 'moon' && b.parent === i).length;
   const orbiting = orbit(i);
   const warp = timeWarp > 1 ? ` at x${timeWarp}` : '';
-  const lines = [
-    `<b class="${body.kind}">${body.name}</b>  ${kind}`,
+  const title = `<b class="${body.kind}">${body.name}</b>  ${kind}`;
+  const base = baseAt(i);
+  const lines = base ? [
+    title,
+    `hull     ${base.alien.intact} of ${base.alien.total} parts, overload ${(100 * base.alien.overload).toFixed(0)}%`,
+  ] : [
+    title,
     `mass     ${formatMass(body.kind, body.mass)}`,
     `radius   ${formatDistance(body.radius)}`,
     `gravity  ${(gravity * M_S2_PER_AU_YEAR2).toPrecision(3)} m/s² (${((gravity * M_S2_PER_AU_YEAR2) / STANDARD_GRAVITY).toPrecision(2)} g)`,
@@ -947,40 +1213,54 @@ function updatePanel(): void {
   if (orbiting) lines.push(`orbit    ${formatDuration(orbiting.period)}${warp} around ${orbiting.around}`);
   if (body.kind === 'planet') lines.push(`moons    ${moons}`);
   lines.push(
-    `altitude ${formatDistance(Math.max(0, altitude))}`,
+    `${base ? 'distance' : 'altitude'} ${formatDistance(Math.max(0, altitude))}`,
     `rel      ${formatSpeed(rel)} km/s`,
+  );
+  if (base) lines.push(...baseSpeedLines(r, v));
+  else lines.push(
     `peri     ${formatDistance(Math.max(0, periapsis - body.radius))} up${periapsis < body.radius ? ' <span class="warn">(impact)</span>' : ''}`,
     `apo      ${apoapsis === Infinity ? '∞ (escape)' : `${formatDistance(apoapsis - body.radius)} up`}`,
-    '',
   );
-  if (!crashed) {
+  lines.push('');
+  if (!ended) {
     const { orbits } = guidance;
     if (tooHeavy(body, ship.thrust)) {
       lines.push(
         `<span class="warn">cannot orbit it low: your engine is too</span>`,
         `<span class="warn">weak against its gravity</span>`,
       );
-    } else if (guidance.status === 'ok' || guidance.status === 'brake') {
+    } else if (guidance.status === 'ok' || guidance.status === 'brake' || guidance.status === 'evade') {
       const angle = offAim();
-      if (guidance.status === 'brake') {
+      if (guidance.status === 'evade') {
+        lines.push(`<span class="warn">about to hit ${bodies[guidance.threat]?.name ?? 'a body'}: evade</span>`);
+      } else if (guidance.status === 'brake') {
         lines.push(`<span class="warn">no path yet, too fast: brake</span>`);
       } else {
-        const goal = guidance.phase === 'orbit' ? 'next burn done'
-          : orbits ? `near ${body.name}, to go into orbit,` : `at rest near ${body.name}`;
-        lines.push(`<span class="guide">${goal} in ${formatDuration(guidance.time)}${warp}</span>`);
+        const goal = orbits ? `near ${body.name}, to go into orbit,` : `at rest near ${body.name}`;
+        lines.push(guidance.phase === 'orbit'
+          ? `<span class="guide">going into orbit</span>`
+          : guidance.phase === 'approach'
+          ? `<span class="guide">${Number.isFinite(guidance.time)
+            ? `approach: 1000 - 2000 km from ${body.name} in ${formatDuration(guidance.time)}${warp}`
+            : 'approach: into a safe orbit first'}</span>`
+          : `<span class="guide">${goal} in ${formatDuration(guidance.time)}${warp}</span>`);
         if (guidance.late) lines.push(`<span class="warn">behind the plan: keep the engine on</span>`);
       }
-      const change = Number.isFinite(guidance.change) ? ` in ${formatDuration(guidance.change)}${warp}` : '';
       if (engineOn()) {
-        lines.push(`<span class="fire">▲ ENGINE ON: hold Space</span>${change && `, off${change}`}`);
+        lines.push(`<span class="fire">&gt;&gt; ENGINE ON: hold Space</span>`);
+      } else if (pushOn()) {
+        lines.push(guidance.push > 0
+          ? `<span class="fire">&gt;&gt; THRUSTERS FORWARD: hold Ins</span>`
+          : `<span class="fire">&lt;&lt; THRUSTERS BACKWARD: hold Del</span>`);
       } else {
         lines.push(angle > ALIGNED_DEGREES
           ? `<span class="turn">turn ${angle.toFixed(0)}° to the yellow marker, engine off</span>`
           : `<span class="turn">engine off, keep on the yellow marker</span>`);
-        if (!guidance.fire && change) lines.push(`engine on${change}`);
       }
     } else if (guidance.status === 'arrived') {
-      lines.push(orbits
+      lines.push(base
+        ? `<span class="fire">arrived: hold Enter, aim at the energy centre</span>`
+        : orbits
         ? `<span class="guide">arrived: you are in orbit</span>`
         : `<span class="guide">arrived: it is too light to orbit by hand</span>`);
     } else {
@@ -994,31 +1274,35 @@ function updatePanel(): void {
 // step is the same as at x1, so speeding time up changes nothing but how fast it passes. A pause
 // takes no steps, but the view, labels and guidance still follow clicks.
 renderer.setAnimationLoop(() => {
-  if (!crashed) {
+  if (!ended) {
     const input = readInput();
     const steps = paused ? 0 : timeWarp;
-    for (let n = 0; n < steps && !crashed; n++) {
+    if (!paused) impact.visible = false;
+    for (let n = 0; n < steps && !ended; n++) {
       relativePositions(beforeStep);
       ship.computeGravity(ephemeris);
       ship.step(input, system.dt);
       ephemeris.advance();
-      const collision = findCollision();
+      // The game is won once the last base goes: nothing can spoil it while that blows up.
+      const collision = allDestroyed() ? null : findCollision();
       if (collision) crash(collision);
+      else if (powered() === 'lasers') shootBases();
     }
-    if (lasers.update(!paused && !crashed && powered() === 'lasers', STEP_SECONDS)) sound.laser();
+    if (lasers.update(!paused && !ended && powered() === 'lasers', STEP_SECONDS)) sound.laser();
     if (paused) {
       sound.update(false, 0);
-    } else if (!crashed) {
+    } else if (!ended) {
       const { pitch, yaw, roll } = ship.fired;
       sound.update(input.thrust, Math.abs(pitch) + Math.abs(yaw) + Math.abs(roll) + Math.abs(input.translate));
     }
     updateMeshes();
+    updateBases(paused ? 0 : STEP_SECONDS);
     updateBodyPaths();
-    if (!crashed) {
+    if (!ended) {
       updateShipPath(coastPath, coastPredictor, 0);
       updateShipPath(burnPath, burnPredictor, ship.thrust);
       const { x, y, z } = ship.mainAxis(mainAxis);
-      guidance.update(ephemeris.step, ship, [x, y, z]);
+      guidance.update(ephemeris.step, ship, [x, y, z], input.thrust, input.translate);
       updateGuide();
     }
     updateWarning(input.thrust);

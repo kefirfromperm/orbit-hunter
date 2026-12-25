@@ -145,7 +145,7 @@ export class EngineSound {
     }
   }
 
-  /** Cuts every engine and plays the ship breaking up: a bang that dies into a deep rumble. */
+  /** Cuts every engine and plays the ship breaking up. */
   crash(): void {
     const context = this.context;
     if (!context) return;
@@ -154,14 +154,21 @@ export class EngineSound {
     this.thrusters = 0;
     this.mainGain.gain.setTargetAtTime(0, now, 0.01);
     this.thrusterGain.gain.setTargetAtTime(0, now, 0.01);
+    this.explosion();
+  }
 
+  /** Plays a bang that dies into a deep rumble; size, 1 for the ship's, scales how loud and how long. */
+  explosion(size = 1): void {
+    const context = this.context;
+    if (!context) return;
+    const now = context.currentTime;
     const filter = context.createBiquadFilter();
     filter.type = 'lowpass';
     filter.frequency.setValueAtTime(CRASH_CUTOFF_START, now);
-    filter.frequency.exponentialRampToValueAtTime(CRASH_CUTOFF_END, now + 4 * CRASH_DECAY);
+    filter.frequency.exponentialRampToValueAtTime(CRASH_CUTOFF_END, now + 4 * CRASH_DECAY * size);
     const gain = context.createGain();
-    gain.gain.setValueAtTime(CRASH_VOLUME, now);
-    gain.gain.setTargetAtTime(0, now, CRASH_DECAY);
+    gain.gain.setValueAtTime(CRASH_VOLUME * size, now);
+    gain.gain.setTargetAtTime(0, now, CRASH_DECAY * size);
     const source = context.createBufferSource();
     source.buffer = this.noise(true);
     source.connect(filter).connect(gain).connect(this.master);

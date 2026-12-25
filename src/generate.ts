@@ -3,7 +3,7 @@ import { Namer } from './names';
 
 // Units: AU, solar masses, years.
 
-export type Kind = 'star' | 'planet' | 'moon';
+export type Kind = 'star' | 'planet' | 'moon' | 'base';
 type Vec = [number, number, number];
 
 export interface Body {
@@ -21,7 +21,7 @@ export interface Body {
    */
   temperature: number;
   /**
-   * Index in the bodies of the planet a moon orbits; null for planets, which orbit the star(s),
+   * Index in the bodies of the planet a moon orbits, or of the planet or moon an alien base does; null for planets, which orbit the star(s),
    * and for stars. Every planet and moon is tidally locked: it turns one face to what it orbits.
    */
   parent: number | null;
@@ -55,7 +55,7 @@ const EARTH_MASS = 3.00349e-6;
 /** Mean density of moons (Earth's Moon), in solar masses per cubic AU. */
 const RHO_MOON = 5.6e6;
 
-/** Planet radii of one system lie in [r, SIZE_SPREAD·r]; so do the moon radii of one planet. */
+/** Planet radii of one system lie in [r, SIZE_SPREAD·r], but for a lone gas giant among small ones; so do the moon radii of one planet. */
 const SIZE_SPREAD = 4;
 /** Range of the smallest planet radius of a system, in Earth radii (largest planet: ~Jupiter). */
 const MIN_PLANET_RADIUS = [0.4, 2.75];
@@ -72,6 +72,26 @@ const MIN_MOON_RADIUS_FRACTION = [0.01, 0.04];
 const SPACING_IN_MUTUAL_HILL_RADII = 8;
 /** Moons orbit within this fraction of their planet's Hill radius. */
 const MOON_MAX_HILL_FRACTION = 0.36;
+/** How many moons gas giants and rocky planets have; no fewer than the first, and no more than fit stably. */
+const GIANT_MOONS = [1, 5];
+const ROCKY_MOONS = [0, 3];
+/** Planets that must have room for a moon have this many times what its orbit needs. */
+const MOON_ROOM_MARGIN = 1.15;
+/** Where the moons wanted do not fit, these times smaller ones are tried: they can orbit closer together. */
+const MOON_SHRINKS = [1, 0.7, 0.5, 0.35];
+/** The alien bases: 100 km across, on circular orbits around planets and moons, too light to pull anything. */
+const BASES = [3, 5];
+const BASE_RADIUS = 50 / 149597870.7;
+const BASE_MASS = 1e-16;
+/**
+ * A base's orbit takes at least this many real seconds, so that a pilot can keep up with it, and is
+ * at least this many radii of what it orbits wide. Around a moon, whose orbits are small and so
+ * gentler, a shorter one will do.
+ */
+const BASE_MIN_ORBIT_SECONDS = { planet: 40, moon: 25 };
+const BASE_MIN_RADII = 1.7;
+/** And at least this high above the surface, AU, so that there is room to fight in. */
+const BASE_MIN_ALTITUDE = 600 / 149597870.7;
 /** Margin on the Roche-lobe contact separation of a binary. */
 const BINARY_CONTACT_MARGIN = 1.05;
 
@@ -83,16 +103,26 @@ const COLOR_STYLES: { saturation: [number, number]; lightness: [number, number] 
   { saturation: [0.25, 0.45], lightness: [0.32, 0.42] }, // deep
   { saturation: [0.12, 0.28], lightness: [0.55, 0.7] }, // dusty
 ];
+/**
+ * Green means life, so clouds of gas giants are never green, nor olive or teal, whose hues (0..1)
+ * are in this range too: the nearest they get is a very pale green with a little blue.
+ */
+export const GREEN_HUES = [50 / 360, 190 / 360] as const;
+/** That pale green: ranges of hue, saturation and lightness. */
+export const PALE_GREEN = { hue: [162 / 360, 178 / 360], saturation: [0.25, 0.42], lightness: [0.8, 0.87] } as const;
+/** Share of the colours of gas giants that are pale green. */
+const PALE_GREEN_SHARE = 0.12;
 export const MAX_OTHER_COLORS = 3;
-/** How many other main colours a planet has, picked evenly from this list. */
-const OTHER_COLOR_COUNTS = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3];
+/** How many other main colours a planet has, picked evenly from this list: most have none. */
+const OTHER_COLOR_COUNTS = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 3];
 
 let random: () => number = Math.random;
 const rand = (a: number, b: number) => a + random() * (b - a);
 const randInt = (a: number, b: number) => Math.floor(rand(a, b + 1));
 const logUniform = (a: number, b: number) => Math.exp(rand(Math.log(a), Math.log(b)));
+const isGiantRadius = (radius: number) => radius > GIANT_RADIUS * EARTH_RADIUS;
 /** Whether a body is a gas giant, which has no solid surface but bands of cloud. */
-export const isGiant = (b: Body) => b.kind === 'planet' && b.radius > GIANT_RADIUS * EARTH_RADIUS;
+export const isGiant = (b: Body) => b.kind === 'planet' && isGiantRadius(b.radius);
 
 const pick = <T>(items: T[]) => items[Math.floor(random() * items.length)];
 /** The items in random order. */
@@ -116,17 +146,33 @@ const styledColor = (hue: number) => {
   const { saturation, lightness } = pick(COLOR_STYLES);
   return hsl(hue, rand(...saturation), rand(...lightness));
 };
-/** Colours of the planets of one system: their hues are spread round the wheel, so none repeats. */
-const planetPalette = (count: number) => {
+/** Colour of a gas giant for a place on the wheel, 0..1: like styledColor, but with the greens squeezed into a pale one. */
+const giantColor = (place: number) => {
+  const x = place - Math.floor(place);
+  if (x < PALE_GREEN_SHARE) {
+    const { hue, saturation, lightness } = PALE_GREEN;
+    return hsl(hue[0] + (x / PALE_GREEN_SHARE) * (hue[1] - hue[0]), rand(...saturation), rand(...lightness));
+  }
+  // The rest of the wheel, from blue through red to yellow.
+  const [from, to] = [GREEN_HUES[1], GREEN_HUES[0] + 1];
+  return styledColor(from + ((x - PALE_GREEN_SHARE) / (1 - PALE_GREEN_SHARE)) * (to - from));
+};
+/**
+ * Colours of the planets of one system, given which are gas giants: hues are spread round the
+ * wheel, so none repeats among the giants, nor among the rocky planets.
+ */
+const planetPalette = (giants: boolean[]) => {
+  const count = giants.length;
   const start = random();
   const hues = shuffled(Array.from({ length: count }, (_, k) => start + (k + rand(-0.25, 0.25)) / count));
-  return hues.map((hue) => {
+  return hues.map((hue, p) => {
+    const colorAt = giants[p] ? giantColor : styledColor;
     const others = pick(OTHER_COLOR_COUNTS);
     // The colours of one planet are spread round the wheel too.
     const otherColors = Array.from({ length: others }, (_, k) =>
-      styledColor(hue + (k + 1 + rand(-0.25, 0.25)) / (others + 1)),
+      colorAt(hue + (k + 1 + rand(-0.25, 0.25)) / (others + 1)),
     );
-    return { color: styledColor(hue), otherColors };
+    return { color: colorAt(hue), otherColors };
   });
 };
 const degrees = (d: number) => (d * Math.PI) / 180;
@@ -208,16 +254,29 @@ function translate(bodies: Body[], pos: Vec, vel: Vec): void {
   }
 }
 
+interface MoonPlan {
+  radius: number;
+  mass: number;
+  distance: number;
+  /** The radius of the orbit of the alien base around it, if it has one. */
+  base?: number;
+}
+
 interface PlanetPlan {
   body: Body;
   density: number;
   distance: number;
+  moons: MoonPlan[];
+  base?: number;
 }
 
 /**
- * Builds a random system of 1–2 stars, 4–10 planets and up to 4 moons per planet, packed as tightly
- * as long-term stability allows: every orbit is circular and sits at the closest stable distance.
- * A planet gets only the moons that fit stably around it, so planets close to the star get fewer.
+ * Builds a random system of 1–2 stars, 4–10 planets, packed as tightly as long-term stability
+ * allows: every orbit is circular, and a planet's sits at the closest stable distance,
+ * or, for gas giants and the last planet, at the closest that leaves room for moons. Moons, up to 5
+ * around a gas giant and up to 3 around a rocky planet, are spread over the zone where they are stable;
+ * a planet gets only those that fit, so planets close to the star get fewer. Some of the planets and
+ * moons, 3 to 5 in all, have an alien base in orbit.
  * Also picks the integration step: the outermost planet takes at least an hour per orbit, and
  * every orbit is resolved by enough steps.
  */
@@ -272,17 +331,25 @@ export function generateSystem(rng: () => number = Math.random): StarSystem {
   // Planets, each at the closest stable distance outside the previous one.
   const planets: PlanetPlan[] = [];
   const planetCount = randInt(4, 10);
-  const palette = planetPalette(planetCount);
   const minPlanetRadius = EARTH_RADIUS * logUniform(MIN_PLANET_RADIUS[0], MIN_PLANET_RADIUS[1]);
+  const radii = Array.from({ length: planetCount }, () => minPlanetRadius * logUniform(1, SIZE_SPREAD));
+  // Every system has a gas giant, even one of small planets.
+  if (!radii.some(isGiantRadius)) radii[randInt(0, planetCount - 1)] = GIANT_RADIUS * EARTH_RADIUS * logUniform(1.05, SIZE_SPREAD);
+  const palette = planetPalette(radii.map(isGiantRadius));
   for (let p = 0; p < planetCount; p++) {
-    const radius = minPlanetRadius * logUniform(1, SIZE_SPREAD);
+    const radius = radii[p];
     const mass = planetMass(radius);
     const rho = density(mass, radius);
     const { color, otherColors } = palette[p];
     const prev = planets[p - 1];
-    const distance = prev
+    const closest = prev
       ? prev.distance * hillSpacingRatio(prev.body.mass, mass, starMass)
       : innerEdge(rho);
+    // A gas giant is far enough out to keep a moon, and the last planet to keep one that itself
+    // keeps an alien base: that far out their orbits fit into the stable part of its Hill sphere.
+    let moonRoom = isGiantRadius(radius) ? rocheLimit(radius, rho, RHO_MOON) : 0;
+    if (p === planetCount - 1) moonRoom = Math.max(moonRoom, (BASE_MIN_RADII / MOON_MAX_HILL_FRACTION) * radius * Math.cbrt((3 * rho) / RHO_MOON));
+    const distance = Math.max(closest, (MOON_ROOM_MARGIN * moonRoom / MOON_MAX_HILL_FRACTION) * Math.cbrt((3 * starMass) / mass));
     planets.push({
       body: {
         kind: 'planet',
@@ -298,6 +365,7 @@ export function generateSystem(rng: () => number = Math.random): StarSystem {
       },
       density: rho,
       distance,
+      moons: [],
     });
   }
 
@@ -312,43 +380,109 @@ export function generateSystem(rng: () => number = Math.random): StarSystem {
   );
   const shortestPeriod = MIN_STEPS_PER_ORBIT * dt;
 
-  // Moons, then each planet with its moons on its orbit.
+  // Moons: from the Roche limit (or farther, so the orbit gets enough steps) out to the edge of the
+  // stable part of the planet's Hill sphere, Hill-spaced.
+  const maxSatelliteDistance = (distance: number, mass: number, centralMass: number) =>
+    MOON_MAX_HILL_FRACTION * distance * Math.cbrt(mass / (3 * centralMass));
+  for (const plan of planets) {
+    const { body: planet, density: rho, distance } = plan;
+    const giant = isGiantRadius(planet.radius);
+    const [fewest, most] = giant ? GIANT_MOONS : ROCKY_MOONS;
+    const farthest = maxSatelliteDistance(distance, planet.mass, starMass);
+    const nearest = Math.max(rocheLimit(planet.radius, rho, RHO_MOON), distanceForPeriod(shortestPeriod, planet.mass));
+    const minMoonRadius = planet.radius * logUniform(MIN_MOON_RADIUS_FRACTION[0], MIN_MOON_RADIUS_FRACTION[1]);
+    const moonRadii = Array.from({ length: randInt(fewest, most) }, () => minMoonRadius * logUniform(1, SIZE_SPREAD));
+    for (const shrink of MOON_SHRINKS) {
+      // As close together as is stable, as many as fit.
+      const moons: MoonPlan[] = [];
+      for (const full of moonRadii) {
+        const radius = shrink * full, mass = (4 / 3) * Math.PI * radius ** 3 * RHO_MOON;
+        const prev = moons[moons.length - 1];
+        const moonDistance = prev ? prev.distance * hillSpacingRatio(prev.mass, mass, planet.mass) : nearest;
+        if (moonDistance > farthest) break;
+        moons.push({ radius, mass, distance: moonDistance });
+      }
+      if (moons.length > plan.moons.length) plan.moons = moons;
+      if (moons.length === moonRadii.length) break;
+    }
+    if (plan.moons.length < fewest) return generateSystem(rng);
+    // Then spread over the room that is left: moving the outer ones farther keeps them all apart.
+    if (plan.moons.length > 0) {
+      const room = farthest / plan.moons[plan.moons.length - 1].distance;
+      const shares = plan.moons.map(() => random()).sort((a, b) => a - b);
+      // The last planet's last moon is as far out as can be, for an alien base to fit around it.
+      if (plan === outermost) shares[shares.length - 1] = 1;
+      plan.moons.forEach((moon, k) => (moon.distance *= room ** shares[k]));
+    }
+  }
+
+  // The alien bases, each around a planet or moon of its own, on an orbit it has to itself.
+  const minBaseDistance = (around: 'planet' | 'moon', radius: number, mass: number) =>
+    Math.max(BASE_MIN_RADII * radius, radius + BASE_MIN_ALTITUDE, distanceForPeriod((BASE_MIN_ORBIT_SECONDS[around] / STEP_SECONDS) * dt, mass));
+  const planetHosts: (() => void)[] = [], moonHosts: (() => void)[] = [];
+  for (const plan of planets) {
+    const { mass, radius } = plan.body;
+    // The gaps between the moons, and those inside and outside them all.
+    const spacing = (moon: MoonPlan) => hillSpacingRatio(moon.mass, BASE_MASS, mass);
+    const from = [0, ...plan.moons.map((moon) => moon.distance * spacing(moon))];
+    const to = [...plan.moons.map((moon) => moon.distance / spacing(moon)), maxSatelliteDistance(plan.distance, mass, starMass)];
+    const closest = minBaseDistance('planet', radius, mass);
+    const gaps = from.map((a, k) => [Math.max(a, closest), to[k]]).filter(([a, b]) => a <= b);
+    if (gaps.length > 0) planetHosts.push(() => (plan.base = logUniform(...(pick(gaps) as [number, number]))));
+    for (const moon of plan.moons) {
+      const low = minBaseDistance('moon', moon.radius, moon.mass);
+      const high = maxSatelliteDistance(moon.distance, moon.mass, mass);
+      if (low <= high) moonHosts.push(() => (moon.base = logUniform(Math.sqrt(low * high), high)));
+    }
+  }
+  const baseCount = randInt(BASES[0], BASES[1]);
+  // In some compact systems too few planets and moons hold on to anything that far out: try another system.
+  if (planetHosts.length + moonHosts.length < baseCount) return generateSystem(rng);
+  // Some around moons, where there are such, and some around planets.
+  const aroundMoons = Math.max(baseCount - planetHosts.length, Math.min(moonHosts.length, randInt(1, baseCount - 1)));
+  for (const settle of [...shuffled(moonHosts).slice(0, aroundMoons), ...shuffled(planetHosts).slice(0, baseCount - aroundMoons)]) settle();
+  let basesNamed = 0;
+  const alienBase = (distance: number, centralMass: number, parent: number, temperature: number): Body => ({
+    kind: 'base',
+    name: `Alien base ${++basesNamed}`,
+    mass: BASE_MASS,
+    radius: BASE_RADIUS,
+    color: 0xff5a4a,
+    otherColors: [],
+    temperature,
+    parent,
+    ...circularOrbit(distance, centralMass, degrees(rand(0, 10))),
+  });
+
+  // Each planet with its moons and bases, on its orbit.
   const bodies: Body[] = [...stars];
   let enclosedMass = starMass;
-  for (const { body: planet, density: rho, distance } of planets) {
+  for (const { body: planet, distance, moons, base } of planets) {
     const subsystem: Body[] = [planet];
-    // In the planet's frame: the first moon at the Roche limit (or farther, so its orbit gets
-    // enough steps), the rest Hill-spaced outwards, as many as fit in the stable part of the
-    // planet's Hill sphere.
-    const maxMoonDistance =
-      MOON_MAX_HILL_FRACTION * distance * Math.cbrt(planet.mass / (3 * starMass));
-    let moonDistance = Math.max(
-      rocheLimit(planet.radius, rho, RHO_MOON),
-      distanceForPeriod(shortestPeriod, planet.mass),
-    );
+    const planetIndex = bodies.length; // where the planet, subsystem[0], is about to go
     let subsystemMass = planet.mass;
-    let prevMoonMass = 0;
-    const minMoonRadius =
-      planet.radius * logUniform(MIN_MOON_RADIUS_FRACTION[0], MIN_MOON_RADIUS_FRACTION[1]);
-    for (let k = 0, wanted = randInt(0, 4); k < wanted; k++) {
-      const moonRadius = minMoonRadius * logUniform(1, SIZE_SPREAD);
-      const moonMass = (4 / 3) * Math.PI * moonRadius ** 3 * RHO_MOON;
-      if (k > 0) moonDistance *= hillSpacingRatio(prevMoonMass, moonMass, planet.mass);
-      if (moonDistance > maxMoonDistance) break;
+    for (const { radius, mass, distance: moonDistance, base: moonBase } of moons) {
+      const orbit = circularOrbit(moonDistance, subsystemMass + mass, degrees(rand(0, 2)));
+      const moonIndex = planetIndex + subsystem.length;
       subsystem.push({
         kind: 'moon',
         name: namer.moon(),
-        mass: moonMass,
-        radius: moonRadius,
+        mass,
+        radius,
         color: hsl(random(), rand(0, 0.3), rand(0.4, 0.78)),
         otherColors: [],
         temperature: planet.temperature,
-        parent: bodies.length, // where the planet, subsystem[0], is about to go
-        ...circularOrbit(moonDistance, subsystemMass + moonMass, degrees(rand(0, 2))),
+        parent: planetIndex,
+        ...orbit,
       });
-      subsystemMass += moonMass;
-      prevMoonMass = moonMass;
+      if (moonBase !== undefined) {
+        const body = alienBase(moonBase, mass, moonIndex, planet.temperature);
+        translate([body], orbit.pos, orbit.vel);
+        subsystem.push(body);
+      }
+      subsystemMass += mass;
     }
+    if (base !== undefined) subsystem.push(alienBase(base, planet.mass + moons.reduce((sum, m) => sum + (m.distance < base ? m.mass : 0), 0), planetIndex, planet.temperature));
     centre(subsystem);
 
     const orbit = circularOrbit(distance, enclosedMass + subsystemMass, degrees(rand(0, 1)));

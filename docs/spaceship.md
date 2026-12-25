@@ -57,9 +57,9 @@ To turn the ship the thrusters fire in balanced groups, so they do not push it a
 ## How it trims its orbit
 
 The same thrusters also push the ship along its main axis, forward or backward, without turning it.
-Four nozzles fire with the same force as in a pitch or yaw. That force turns the ship at 0.5 rad/s²;
-with nozzles 3.39 m from the axis and a squared radius of gyration of 9.16 m² (the ship's shape,
-filled evenly) it pushes the ship at 0.5 × 9.16 / 3.39 = 1.35 m/s², per real second like the turns.
+Four nozzles fire. They push with a tenth of the main engine's thrust, but within limits that let a
+pilot time them by hand (`pushAcceleration` in `src/approach.ts`). The guidance uses them for the
+last part of the way to an alien base, to 1000 - 2000 km from it.
 With the nose along the motion (Home), Ins raises the far side of the orbit and Del lowers it.
 
 | Push | Keys | Nozzles that fire |
@@ -82,7 +82,7 @@ key of the other does nothing until the first is released.
 - Its size and mass play no part in the physics: it is a point that gravity pulls but that pulls
   nothing itself. Touching any body is a crash, and there is no landing gear.
 - Propellant is unlimited.
-- The lasers do nothing to what they hit yet.
+- The lasers only harm the alien bases: they shoot parts off, and overload the energy centre.
 - The engine's thrust depends on the star system: twice the gravity of its star or stars at the
   innermost planet's orbit.
 

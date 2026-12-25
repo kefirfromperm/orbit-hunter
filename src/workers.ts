@@ -100,7 +100,9 @@ export class GuidanceClient {
   readonly direction = new Float64Array(3);
   phase: GuidancePhase = 'accelerate';
   orbits = false;
+  threat = -1;
   fire = false;
+  push: -1 | 0 | 1 = 0;
   change = Infinity;
   late = false;
   time = 0;
@@ -127,8 +129,8 @@ export class GuidanceClient {
     this.pathCount = 0;
   }
 
-  /** Takes over the latest solution, for the ship now, at the given step, and asks for the next. axis: the ship's main axis. */
-  update(step: number, ship: Ship, axis: [number, number, number]): void {
+  /** Takes over the latest solution, for the ship now, at the given step, and asks for the next. axis: the ship's main axis; engine: whether it fires; pushing: which way the thrusters push. */
+  update(step: number, ship: Ship, axis: [number, number, number], engine: boolean, pushing: number): void {
     const { target, selection } = this;
     if (target === null) return;
     const { latest } = this.job;
@@ -138,8 +140,10 @@ export class GuidanceClient {
       this.status = latest.status;
       this.direction.set(latest.direction);
       this.fire = latest.fire;
+      this.push = latest.push;
       this.phase = latest.phase;
       this.orbits = latest.orbits;
+      this.threat = latest.threat;
       this.change = Math.max(0, latest.change - elapsed);
       this.late = latest.late;
       this.time = Math.max(0, latest.time - elapsed);
@@ -149,7 +153,7 @@ export class GuidanceClient {
         : rebase(latest.points, next, latest.count, latest.pos, ship.pos, this.path);
     }
     this.job.request(() => ({
-      type: 'guide', step, pos: ship.pos.slice(), vel: ship.vel.slice(), target, selection, axis,
+      type: 'guide', step, pos: ship.pos.slice(), vel: ship.vel.slice(), target, selection, axis, engine, pushing,
     }));
   }
 }
