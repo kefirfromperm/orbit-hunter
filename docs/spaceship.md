@@ -100,10 +100,13 @@ key of the other does nothing until the first is released.
 - The lasers only harm the alien bases: every pulse is one hit, and every layer takes two at the same
   spot: the first cracks it, the second breaks it out. Two open the outer layer, two more the middle one, and two
   on the energy centre set it off, like a hydrogen bomb. Where a base is open to its energy centre, two are enough.
-- The bases fire back, two pulses a second, but only see the ship while its main engine or lasers work, with
-  nothing in the way, within 1,000,000 km. The maneuvering thrusters do not give it away. They aim to within
-  1 degree, and their beams are 2 km wide: a pulse hits about once in 300 from 1000 km, and next to never from
-  afar. One hit destroys the ship. See `src/baseLasers.ts`.
+- The bases fire back with 12 lasers each, mounted on the outer layer and shot off with it. Those facing the ship
+  fire about 36 pulses a second together. A base only sees the ship while its main engine or lasers work, with
+  nothing in the way, within 1,000,000 km. It takes 1.5 seconds to turn its lasers to the ship before it opens fire,
+  and goes on firing for a second after it has lost the ship. The maneuvering thrusters do not give the ship away.
+  The bases aim to within 1 degree, and their beams are 2 km wide: from 1000 km they hit a ship they go on seeing
+  after 10 seconds on average, from 2000 km after 35, and from afar next to never. One hit destroys the
+  ship. See `src/baseLasers.ts`.
 - The engine's thrust depends on the star system: twice the gravity of its star or stars at the
   innermost planet's orbit.
 

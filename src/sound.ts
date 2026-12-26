@@ -32,6 +32,8 @@ const LASER_SECONDS = 0.14;
 const LASER_VOLUME = 0.16;
 /** The pitch of the alien bases' lasers, next to the ship's. */
 const ALIEN_LASER_PITCH = 0.45;
+/** They fire so fast that not every pulse is heard: the least time between two that are, seconds. */
+const ALIEN_LASER_INTERVAL = 0.09;
 /** Each pulse's pitch differs at random by up to this fraction, so a burst does not sound mechanical. */
 const LASER_PITCH_SPREAD = 0.06;
 /** The collision alarm: two short tones, Hz, each this long, seconds. */
@@ -54,6 +56,7 @@ export class EngineSound {
   private mainOn = false;
   private thrusters = 0;
   private lastAlarm = -Infinity;
+  private lastAlienLaser = -Infinity;
 
   constructor() {
     // A tab in the background stops the game loop, so it must stop the sound too.
@@ -124,6 +127,10 @@ export class EngineSound {
     const context = this.context;
     if (!context) return;
     const now = context.currentTime;
+    if (alien) {
+      if (now < this.lastAlienLaser + ALIEN_LASER_INTERVAL) return;
+      this.lastAlienLaser = now;
+    }
     const end = now + LASER_SECONDS;
     const pitch = (alien ? ALIEN_LASER_PITCH : 1) * (1 + LASER_PITCH_SPREAD * (Math.random() * 2 - 1));
     const gain = context.createGain();

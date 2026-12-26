@@ -21,6 +21,10 @@ const BLAST_RADIUS = 0.36;
 const SCORCH_RADIUS = 0.55;
 /** Through a hole shot into the base, the beam passing this near the energy centre, in base radii, still sets it off; through a window it has to hit. */
 const CORE_MARGIN = 0.08;
+/** Lasers on a base, spread over its outer layer, their size in base radii, and their colour. */
+const GUNS = 12;
+const GUN_SIZE = 0.035;
+const GUN_COLOR = 0xb45cff;
 /** How fast parts drift off, base radii per second: broken off by the lasers, and blown off in the explosion. */
 const DRIFT_SPEED = 0.25;
 const BLAST_SPEED = 1.6;
@@ -74,6 +78,7 @@ interface Part {
   /** Its vertices in the hull, three per triangle, and in the lamps' geometry, as [start, count]. */
   hull: [number, number];
   lamps: [number, number][];
+  guns: [number, number][];
   centre: THREE.Vector3;
   radius: number;
   heat: number;
@@ -89,6 +94,12 @@ export interface Hit {
   destroyed: boolean;
 }
 
+/** A laser of the base: its muzzle, in the base's frame, in base radii, and whether the part it is mounted on is still there. */
+export interface Gun {
+  at: THREE.Vector3;
+  works: () => boolean;
+}
+
 const layerAt = (point: THREE.Vector3) => (point.length() > OUTER_LAYER ? 'outer' : 'middle');
 
 export class AlienBase {
@@ -96,6 +107,8 @@ export class AlienBase {
   readonly mesh: THREE.Mesh;
   private readonly parts: Part[] = [];
   private readonly lamps: THREE.Mesh | null = null;
+  private readonly gunMesh: THREE.Mesh;
+  readonly guns: Gun[] = [];
   private readonly core: THREE.Mesh[];
   private readonly coreSphere: THREE.Sphere;
   private readonly time = { value: 0 };
@@ -117,7 +130,7 @@ export class AlienBase {
       g.computeBoundingSphere();
       const { center: centre, radius } = g.boundingSphere!;
       const count = g.attributes.position.count;
-      this.parts.push({ hull: [start, count], lamps: [], centre, radius, heat: 0, cracked: false, broken: false });
+      this.parts.push({ hull: [start, count], lamps: [], guns: [], centre, radius, heat: 0, cracked: false, broken: false });
       start += count;
     }
     this.intact = this.parts.length;
@@ -135,8 +148,12 @@ export class AlienBase {
       this.addState(this.lamps.geometry, (part) => part.lamps);
       this.mesh.add(this.lamps);
     }
+    this.gunMesh = new THREE.Mesh(this.mountGuns(),
+      forParts(new THREE.MeshPhongMaterial({ color: GUN_COLOR, emissive: GUN_COLOR, emissiveIntensity: 0.5 }), uniforms));
+    this.addState(this.gunMesh.geometry, (part) => part.guns);
+    this.mesh.add(this.gunMesh);
     // Parts drift out of the geometries' bounds.
-    for (const mesh of [this.mesh, this.lamps]) if (mesh) mesh.frustumCulled = false;
+    for (const mesh of [this.mesh, this.lamps, this.gunMesh]) if (mesh) mesh.frustumCulled = false;
     this.core = core;
     this.coreSphere = new THREE.Sphere(new THREE.Vector3(), coreRadius);
     this.mesh.add(...core);
@@ -230,6 +247,38 @@ export class AlienBase {
     this.intact = 0;
   }
 
+  /** Puts the lasers on parts of the outer layer, as far from each other as can be; returns their geometry. */
+  private mountGuns(): THREE.BufferGeometry {
+    const positions = this.mesh.geometry.attributes.position as THREE.BufferAttribute, v = new THREE.Vector3();
+    // Each part could carry one where it reaches farthest out.
+    const places = this.parts.filter((part) => layerAt(part.centre) === 'outer').map((part) => {
+      const foot = new THREE.Vector3(), [start, count] = part.hull;
+      for (let i = start; i < start + count; i++) {
+        if (v.fromBufferAttribute(positions, i).lengthSq() > foot.lengthSq()) foot.copy(v);
+      }
+      return { part, foot, gap: Infinity };
+    });
+    const geometries: THREE.BufferGeometry[] = [];
+    let start = 0;
+    for (let n = 0; n < GUNS && places.length > 0; n++) {
+      const place = places.reduce((a, b) => (b.gap > a.gap ? b : a));
+      places.splice(places.indexOf(place), 1);
+      const { part, foot } = place;
+      for (const other of places) other.gap = Math.min(other.gap, other.foot.distanceTo(foot));
+      // A ball with a barrel that points straight out.
+      const turn = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), foot.clone().normalize());
+      const ball = new THREE.SphereGeometry(GUN_SIZE, 10, 8);
+      const barrel = new THREE.CylinderGeometry(0.35 * GUN_SIZE, 0.5 * GUN_SIZE, 2 * GUN_SIZE, 8).translate(0, 1.5 * GUN_SIZE, 0);
+      const gun = mergeGeometries([ball.toNonIndexed(), barrel.toNonIndexed()])!.applyQuaternion(turn).translate(foot.x, foot.y, foot.z);
+      const count = gun.attributes.position.count;
+      part.guns.push([start, count]);
+      start += count;
+      geometries.push(gun);
+      this.guns.push({ at: foot.clone().setLength(foot.length() + 2.5 * GUN_SIZE), works: () => !part.broken });
+    }
+    return mergeGeometries(geometries)!;
+  }
+
   private nearestPart(point: THREE.Vector3): Part {
     const positions = this.mesh.geometry.attributes.position as THREE.BufferAttribute, v = new THREE.Vector3();
     let nearest = this.parts[0], least = Infinity;
@@ -273,5 +322,6 @@ export class AlienBase {
     };
     write(this.mesh, [part.hull]);
     if (this.lamps) write(this.lamps, part.lamps);
+    write(this.gunMesh, part.guns);
   }
 }

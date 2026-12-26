@@ -273,13 +273,13 @@ interface BaseState {
   behind: number;
   signal: boolean;
   located: boolean;
-  /** Whether it sees the ship, and so fires at it: only while the ship's main engine or lasers work. */
+  /** Whether it sees the ship, and so starts firing at it: only while the ship's main engine or lasers work. */
   sees: boolean;
   destroyed: boolean;
 }
 const bases: BaseState[] = baseIndices.map((index, k) => {
   const detector = new Detector(start.length());
-  const lasers = new BaseLasers();
+  const lasers = new BaseLasers(alienBases[k].guns, bodies[index].radius);
   scene.add(detector.mesh, lasers.group);
   return { index, alien: alienBases[k], detector, lasers, behind: -1, signal: false, located: false, sees: false, destroyed: false };
 });
@@ -325,7 +325,7 @@ function updateBases(seconds: number, glowing: boolean): void {
     detector.update(base.signal && d >= BASE_SIGHT ? at : null, bodies[index].radius, seconds);
     alien.update(seconds);
     base.sees = glowing && !ended && base.located;
-    const shot = base.lasers.update(at, base.sees, seconds);
+    const shot = base.lasers.update(at, meshes[index].quaternion, base.located && !ended, base.sees, seconds);
     if (shot) sound.laser(true);
     if (shot === 'hit') lose(`You were shot down by ${bodies[index].name}.`);
   }
@@ -394,8 +394,8 @@ function win(): void {
 function baseStatus(): string {
   const left = bases.filter((base) => !base.destroyed);
   if (left.length === 0) return '<span class="done">all alien bases destroyed</span>';
-  const firing = left.find((base) => base.sees);
-  if (firing) return `<span class="signal">${bodies[firing.index].name} sees you and fires!</span>`;
+  const firing = left.find((base) => base.lasers.firing);
+  if (firing) return `<span class="signal">${bodies[firing.index].name} ${firing.sees ? 'sees you and fires' : 'lost you, still firing'}!</span>`;
   const located = left.find((base) => base.located), signals = left.filter((base) => base.signal).length;
   const hidden = selected === null ? undefined : left.find((base) => base.index === selected && !base.located);
   const seen = hidden
