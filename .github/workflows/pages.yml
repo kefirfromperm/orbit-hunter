@@ -1,0 +1,41 @@
+# Builds the game and publishes it at https://kefirfromperm.github.io/orbit-hunter/
+name: Publish to GitHub Pages
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # Only what the page needs, with the licenses of what is bundled into main.js.
+      - name: Collect the site
+        run: |
+          mkdir -p site/dist site/docs/images site/licenses
+          cp index.html LICENSE site/
+          cp dist/main.js site/dist/
+          cp docs/images/preview.png site/docs/images/
+          cp node_modules/three/LICENSE site/licenses/three.txt
+          cp src/fonts/VT323-OFL.txt site/licenses/VT323.txt
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v5
