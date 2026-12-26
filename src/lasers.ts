@@ -68,8 +68,8 @@ export class Lasers {
   }
 
   /**
-   * Call every frame, seconds of real time long, with whether the lasers fire. Returns whether a
-   * pulse starts in this frame; the first one does as soon as they start firing, if the last is long enough ago.
+   * Call every step, seconds of real time long, with whether the lasers fire. Returns whether a
+   * pulse starts in this step; the first one does as soon as they start firing, if the last is long enough ago.
    */
   update(firing: boolean, seconds: number): boolean {
     this.age += seconds;

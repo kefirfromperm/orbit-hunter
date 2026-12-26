@@ -6,9 +6,9 @@ import SimWorker from './worker?worker&inline';
 
 /**
  * The heavy calculations, each in a web worker of its own, off the thread that draws: the ship's
- * two predicted paths and the guidance. Every frame asks for new results and draws the latest
+ * two predicted paths and the guidance. Every frame in which the ship moved asks for new results and draws the latest
  * ones there are, usually the previous frame's, brought forward to where the ship is now. A
- * worker that is still busy is asked again next frame, so a long calculation delays only itself.
+ * worker that is still busy is asked again at the next such frame, so a long calculation delays only itself.
  */
 
 interface Ship {
@@ -131,8 +131,8 @@ export class GuidanceClient {
     this.pathCount = 0;
   }
 
-  /** Takes over the latest solution, for the ship now, at the given step, and asks for the next. axis: the ship's main axis; engine: whether it fires; pushing: which way the thrusters push. */
-  update(step: number, ship: Ship, axis: [number, number, number], engine: boolean, pushing: number): void {
+  /** Takes over the latest solution, for the ship now, at the given step, and, if ask is set, asks for the next: once per step, for the guidance counts its failures. axis: the ship's main axis; engine: whether it fires; pushing: which way the thrusters push. */
+  update(step: number, ship: Ship, axis: [number, number, number], engine: boolean, pushing: number, ask: boolean): void {
     const { target, selection } = this;
     if (target === null) return;
     const { latest } = this.job;
@@ -156,6 +156,7 @@ export class GuidanceClient {
       this.pathCount = latest.count === 0 ? 0
         : rebase(latest.points, next, latest.count, latest.pos, ship.pos, this.path);
     }
+    if (!ask) return;
     this.job.request(() => ({
       type: 'guide', step, pos: ship.pos.slice(), vel: ship.vel.slice(), target, selection, axis, engine, pushing,
     }));

@@ -45,8 +45,8 @@ const LABEL_GAP = 6;
 /** Size of a label character, pixels; must match the .label font in index.html. */
 const LABEL_CHAR_WIDTH = 6.4;
 const LABEL_LINE_HEIGHT = 14;
-/** Label numbers are rewritten once per this many frames, so they can be read. */
-const LABEL_TEXT_EVERY = 6;
+/** Label numbers are rewritten once per this many seconds, so they can be read. */
+const TEXT_SECONDS = 0.1;
 /** Discs at least this many pixels in radius keep labels off them. */
 const LABEL_BLOCKING_DISC = 6;
 /** Field of view of the cockpit, vertical degrees. */
@@ -67,8 +67,10 @@ const MONITOR_MARGIN = 12;
  */
 const WRECK_ALTITUDE = 0.05;
 const WRECK_MIN_ALTITUDE_IN_NEAR = 4;
-/** Time speeds: integration steps taken per rendered frame. */
+/** Time speeds: integration steps taken per STEP_SECONDS of real time. */
 const TIME_WARPS = [1, 2, 4, 8];
+/** A frame counts as no longer than this, seconds: after a hitch or in a background tab the game does not jump ahead. */
+const MAX_FRAME_SECONDS = 0.1;
 /** A click within this many pixels of a body's disc picks it. */
 const PICK_PIXELS = 10;
 /** Size of the burn-direction marker, and the gap between a selected body's disc and its ring, pixels. */
@@ -78,8 +80,8 @@ const RING_GAP_PIXELS = 6;
 const CROSSHAIR_PIXELS = 24;
 /** The crosshair turns black over a background brighter than the second, and light again below the first, 0..1. */
 const CROSSHAIR_BRIGHTNESS = [0.45, 0.55];
-/** Frames between the measurements: reading the picture back makes the GPU finish it first. */
-const CROSSHAIR_FRAMES = 6;
+/** Seconds between the measurements: reading the picture back makes the GPU finish it first. */
+const CROSSHAIR_SECONDS = 0.1;
 /** The colour of the planned path, and of the marker when it is time to fire along it. */
 const GUIDE_COLOR = 0x7dff9a;
 /** The marker's colour when the ship is only to be turned there, the engine off, for the next burn. */
@@ -99,6 +101,29 @@ const PORTRAIT_FOV = 30;
 const EARTH_MASS = 3.00349e-6;
 const M_S2_PER_AU_YEAR2 = (KM_PER_AU * 1000) / (365.25 * 86400) ** 2;
 const STANDARD_GRAVITY = 9.80665;
+
+/** Tells when something done only every so many seconds of real time is due, however fast the frames come. */
+class Timer {
+  private readonly seconds: number;
+  private last = -Infinity;
+
+  constructor(seconds: number) {
+    this.seconds = seconds;
+  }
+
+  /** Whether it is due; if so, the next time is that much later. */
+  due(): boolean {
+    const now = performance.now() / 1000;
+    if (now - this.last < this.seconds) return false;
+    this.last = now;
+    return true;
+  }
+
+  /** Makes it due at once. */
+  reset(): void {
+    this.last = -Infinity;
+  }
+}
 
 const system = generateSystem();
 const { bodies } = system;
@@ -303,8 +328,27 @@ const impactAt = new THREE.Vector3();
 scene.add(impact);
 const victory = document.getElementById('victory')!;
 
-/** Call every frame, seconds long, once the meshes are in place, with whether the ship's main engine or lasers work. */
+const baseTurn = new THREE.Quaternion();
+/** What the bases do in a step, seconds of real time long: which are located, see the ship and fire at it. */
 function updateBases(seconds: number, glowing: boolean): void {
+  const pos = ephemeris.positions, now = ephemeris.offset(0);
+  for (const base of bases) {
+    const { index } = base, p = now + 3 * index;
+    const at = new THREE.Vector3(pos[p] - ship.pos[0], pos[p + 1] - ship.pos[1], pos[p + 2] - ship.pos[2]), d = at.length();
+    base.behind = inTheWay(bodies, index, ship.pos, pos, now);
+    base.signal = !base.destroyed && base.behind < 0;
+    if (selected === index && d >= BASE_SIGHT) select(null);
+    base.located = base.signal && d < BASE_SIGHT;
+    base.sees = glowing && !ended && base.located;
+    orient(index, pos, now, baseTurn);
+    const shot = base.lasers.update(at, baseTurn, base.located && !ended, base.sees, seconds);
+    if (shot) sound.laser(true);
+    if (shot === 'hit') lose(`You were shot down by ${bodies[index].name}.`);
+  }
+}
+
+/** Shows the bases and what happens to them. Call every frame, seconds long, once the meshes are in place. */
+function drawBases(seconds: number): void {
   impactAge += seconds;
   impact.visible = impactAge < IMPACT_SECONDS;
   if (impact.visible) {
@@ -313,21 +357,14 @@ function updateBases(seconds: number, glowing: boolean): void {
   }
   for (const base of bases) {
     const { index, alien, detector } = base;
-    const at = meshes[index].position, d = at.length();
-    base.behind = inTheWay(bodies, index, ship.pos, ephemeris.positions, ephemeris.offset(0));
-    base.signal = !base.destroyed && base.behind < 0;
-    if (selected === index && d >= BASE_SIGHT) select(null);
-    base.located = base.signal && d < BASE_SIGHT;
+    const at = meshes[index].position;
     if (selected === index) selectionRing.visible = base.located;
     // Once it is destroyed, its parts fly off through the explosion.
     meshes[index].visible = base.located || (base === exploding && !explosion.over);
     bodyPaths[index].visible = pathsShown && base.located;
-    detector.update(base.signal && d >= BASE_SIGHT ? at : null, bodies[index].radius, seconds);
+    detector.update(base.signal && !base.located ? at : null, bodies[index].radius, seconds);
     alien.update(seconds);
-    base.sees = glowing && !ended && base.located;
-    const shot = base.lasers.update(at, meshes[index].quaternion, base.located && !ended, base.sees, seconds);
-    if (shot) sound.laser(true);
-    if (shot === 'hit') lose(`You were shot down by ${bodies[index].name}.`);
+    base.lasers.draw(at, seconds);
   }
   if (!exploding) return;
   explosion.update(meshes[exploding.index].position, seconds);
@@ -356,7 +393,7 @@ function shootBases(): void {
   if (!target || !aim) return;
   const { index, alien } = target, { radius } = bodies[index], p = now + 3 * index;
   toBase.set(pos[p] - ship.pos[0], pos[p + 1] - ship.pos[1], pos[p + 2] - ship.pos[2]);
-  toBaseFrame.copy(meshes[index].quaternion).invert();
+  orient(index, pos, now, toBaseFrame).invert();
   const ray = new THREE.Ray(
     toBase.clone().negate().divideScalar(radius).applyQuaternion(toBaseFrame),
     aim.direction.clone().applyQuaternion(toBaseFrame),
@@ -381,7 +418,7 @@ function shootBases(): void {
 /** The pilot destroyed the last base and has seen it blow up: the game ends, won. */
 function win(): void {
   ended = true;
-  held.clear();
+  releaseKeys();
   coastPath.visible = burnPath.visible = false;
   updateGuide();
   sound.update(false, 0);
@@ -620,9 +657,11 @@ function updateGuide(): void {
   guideGeometry.setDrawRange(0, count);
 }
 
-function updateShipPath(path: Path, predictor: PathPredictor, thrust: number): void {
+/** moved: whether the ship may have moved since the last frame; if not, the path is known already. */
+function updateShipPath(path: Path, predictor: PathPredictor, thrust: number, moved: boolean): void {
   const { step } = ephemeris;
   path.update(predictor.read(step, ship, path.positions), step, ephemeris.length);
+  if (!moved) return;
   const { x, y, z } = ship.mainAxis(mainAxis);
   predictor.request(step, ship, [thrust * x, thrust * y, thrust * z]);
 }
@@ -723,11 +762,11 @@ const projected = new THREE.Vector3();
 const screenX = new Float64Array(bodies.length);
 const screenY = new Float64Array(bodies.length);
 const screenR = new Float64Array(bodies.length);
-let labelFrame = 0;
+const labelTimer = new Timer(TEXT_SECONDS);
 
 function updateLabels(): void {
   const W = window.innerWidth, H = window.innerHeight;
-  const refreshText = labelFrame++ % LABEL_TEXT_EVERY === 0;
+  const refreshText = labelTimer.due();
   const occupied: Rect[] = monitors.map((m) => m.rect);
   const hudRect = corner.getBoundingClientRect();
   occupied.push({ left: hudRect.left, top: hudRect.top, width: hudRect.width, height: hudRect.height });
@@ -907,7 +946,7 @@ function crash({ body, at, speed }: Collision): void {
 function lose(cause: string): void {
   ended = true;
   ship.angularVelocity.set(0, 0, 0);
-  held.clear();
+  releaseKeys();
   lasers.update(false, Infinity);
   for (const base of bases) base.lasers.hide();
   coastPath.visible = burnPath.visible = false;
@@ -952,6 +991,39 @@ const FASTER_KEYS = new Set(['Equal', 'NumpadAdd']);
 const SLOWER_KEYS = new Set(['Minus', 'NumpadSubtract']);
 /** The control keys held down: which physical key (its code), and what it does, as in CONTROL_KEYS. */
 const held = new Map<string, string>();
+/**
+ * What the control keys did that no step has taken in yet, in order, with when, milliseconds. Every
+ * step takes in what came before its own moment, so the same presses do the same at any frame rate.
+ */
+type KeyEvent = { time: number; code: string } & (
+  { act: 'press'; key: string } | { act: 'release' } | { act: 'autopilot'; autopilot: Autopilot }
+);
+const keyEvents: KeyEvent[] = [];
+/** The keys pressed since the last step. */
+const justPressed = new Set<string>();
+
+/** Takes in the key events up to a time. A key is held for a step at least, however short the tap. */
+function takeKeys(until: number): void {
+  justPressed.clear();
+  while (keyEvents.length > 0 && keyEvents[0].time <= until) {
+    const event = keyEvents[0], { code } = event;
+    if (event.act === 'release') {
+      if (justPressed.has(code)) return; // the next step takes in the rest
+      held.delete(code);
+    } else if (event.act === 'autopilot') {
+      ship.autopilot = event.autopilot;
+    } else if (!held.has(code)) { // not a repeat
+      held.set(code, event.key);
+      justPressed.add(code);
+    }
+    keyEvents.shift();
+  }
+}
+
+function releaseKeys(): void {
+  held.clear();
+  keyEvents.length = 0;
+}
 /** Letters, by their place on the keyboard whatever its layout, and the keys they stand for. */
 const LETTER_KEYS = new Map([
   ['KeyW', 'ArrowUp'], ['KeyS', 'ArrowDown'], ['KeyA', 'ArrowLeft'], ['KeyD', 'ArrowRight'],
@@ -1015,16 +1087,16 @@ window.addEventListener('keydown', (e) => {
   const autopilot = key === '5' || e.code === 'Digit5' || e.code === 'Numpad5' ? 'stop' : AUTOPILOT_KEYS.get(key);
   if (autopilot) {
     e.preventDefault();
-    if (!paused) ship.autopilot = autopilot;
+    if (!paused) keyEvents.push({ time: e.timeStamp, code: e.code, act: 'autopilot', autopilot });
     return;
   }
   if (!CONTROL_KEYS.has(key)) return;
   e.preventDefault();
   // Held through a pause, a key does nothing until the pause ends.
-  held.set(e.code, key);
+  keyEvents.push({ time: e.timeStamp, code: e.code, act: 'press', key });
 });
-window.addEventListener('keyup', (e) => held.delete(e.code));
-window.addEventListener('blur', () => held.clear());
+window.addEventListener('keyup', (e) => keyEvents.push({ time: e.timeStamp, code: e.code, act: 'release' }));
+window.addEventListener('blur', releaseKeys);
 
 const isHeld = (key: string) => [...held.values()].includes(key);
 const axis = (plus: string, minus: string) => (isHeld(plus) ? 1 : 0) - (isHeld(minus) ? 1 : 0);
@@ -1049,21 +1121,34 @@ function readInput(): ShipInput {
   };
 }
 
+/** Where the bodies are drawn, interleaved x, y, z: at the moment drawn, see updateMeshes. */
+const drawn = new Float64Array(3 * bodies.length);
+/** From where the ship is drawn to where it is. */
+const ahead = new THREE.Vector3();
+
 /**
  * Everything is drawn relative to the ship, which stays at the origin. That keeps the cameras and
  * nearby bodies at small coordinates, where float32 is precise.
+ *
+ * Frames come at any rate, steps at a fixed one, so what is drawn is the moment behind steps, 0 to 1,
+ * before the last one: that moves smoothly. A step moves everything by its new velocity times dt, and
+ * turns the ship by its new spin, so going back along those is exact.
  */
-function updateMeshes(): void {
-  const pos = ephemeris.positions;
-  const now = ephemeris.offset(0);
-  const [ox, oy, oz] = ship.pos;
+function updateMeshes(behind: number): void {
+  const pos = ephemeris.positions, vel = ephemeris.velocity;
+  const now = ephemeris.offset(0), back = behind * system.dt;
+  for (let k = 0; k < drawn.length; k++) drawn[k] = pos[now + k] - back * vel[k];
+  ahead.fromArray(ship.vel).multiplyScalar(back);
+  const [ox, oy, oz] = [0, 1, 2].map((k) => ship.pos[k] - back * ship.vel[k]);
   for (let i = 0; i < meshes.length; i++) {
-    const p = now + 3 * i;
-    meshes[i].position.set(pos[p] - ox, pos[p + 1] - oy, pos[p + 2] - oz);
+    meshes[i].position.set(drawn[3 * i] - ox, drawn[3 * i + 1] - oy, drawn[3 * i + 2] - oz);
   }
   orientBodies();
-  camera.quaternion.copy(ship.orientation);
-  for (const monitor of monitors) monitor.camera.quaternion.multiplyQuaternions(ship.orientation, monitor.turn);
+  // The paths are relative to where the ship is.
+  for (const path of paths) path.moveTo(ahead);
+  guideLine.position.copy(ahead);
+  ship.orientationBefore(behind, camera.quaternion);
+  for (const monitor of monitors) monitor.camera.quaternion.multiplyQuaternions(camera.quaternion, monitor.turn);
 }
 
 /**
@@ -1078,36 +1163,31 @@ const lockX = new THREE.Vector3(), lockY = new THREE.Vector3(), lockZ = new THRE
 const lockBasis = new THREE.Matrix4();
 
 function orientBodies(): void {
-  const pos = ephemeris.positions, vel = ephemeris.velocity, now = ephemeris.offset(0);
-  // The stars' centre of mass, position and velocity.
-  const stars = [0, 0, 0, 0, 0, 0];
-  for (const i of starIndices) {
-    const f = bodies[i].mass / starMass;
-    for (let k = 0; k < 3; k++) {
-      stars[k] += f * pos[now + 3 * i + k];
-      stars[3 + k] += f * vel[3 * i + k];
-    }
-  }
   for (let i = 0; i < bodies.length; i++) {
-    const { kind, parent } = bodies[i];
-    if (kind === 'star') continue;
-    const p = now + 3 * i, v = 3 * i;
-    // The body's position and velocity relative to what it orbits.
-    let rx, ry, rz, vx, vy, vz;
-    if (parent === null) {
-      rx = pos[p] - stars[0]; ry = pos[p + 1] - stars[1]; rz = pos[p + 2] - stars[2];
-      vx = vel[v] - stars[3]; vy = vel[v + 1] - stars[4]; vz = vel[v + 2] - stars[5];
-    } else {
-      const q = now + 3 * parent, w = 3 * parent;
-      rx = pos[p] - pos[q]; ry = pos[p + 1] - pos[q + 1]; rz = pos[p + 2] - pos[q + 2];
-      vx = vel[v] - vel[w]; vy = vel[v + 1] - vel[w + 1]; vz = vel[v + 2] - vel[w + 2];
-    }
-    lockX.set(-rx, -ry, -rz).normalize();
-    // r × v is perpendicular to r, so the axes come out orthogonal.
-    lockY.set(ry * vz - rz * vy, rz * vx - rx * vz, rx * vy - ry * vx).normalize();
-    lockZ.crossVectors(lockX, lockY);
-    meshes[i].quaternion.setFromRotationMatrix(lockBasis.makeBasis(lockX, lockY, lockZ));
+    if (bodies[i].kind !== 'star') orient(i, drawn, 0, meshes[i].quaternion);
   }
+}
+
+/** How a body, not a star, is turned with the bodies at the positions from offset now on, into out. */
+function orient(i: number, pos: Float64Array, now: number, out: THREE.Quaternion): THREE.Quaternion {
+  const vel = ephemeris.velocity, { parent } = bodies[i];
+  // The body's position and velocity relative to what it orbits: its parent, or the stars' centre of mass.
+  const r = [0, 0, 0], v = [0, 0, 0];
+  for (let k = 0; k < 3; k++) {
+    r[k] = pos[now + 3 * i + k];
+    v[k] = vel[3 * i + k];
+    for (const j of parent === null ? starIndices : [parent]) {
+      const f = parent === null ? bodies[j].mass / starMass : 1;
+      r[k] -= f * pos[now + 3 * j + k];
+      v[k] -= f * vel[3 * j + k];
+    }
+  }
+  const [rx, ry, rz] = r, [vx, vy, vz] = v;
+  lockX.set(-rx, -ry, -rz).normalize();
+  // r × v is perpendicular to r, so the axes come out orthogonal.
+  lockY.set(ry * vz - rz * vy, rz * vx - rx * vz, rx * vy - ry * vx).normalize();
+  lockZ.crossVectors(lockX, lockY);
+  return out.setFromRotationMatrix(lockBasis.makeBasis(lockX, lockY, lockZ));
 }
 
 /** Size one pixel covers, per unit of distance, in a view fov degrees high drawn heightPixels high. */
@@ -1135,7 +1215,7 @@ function fitMeshes(view: THREE.PerspectiveCamera, heightPixels: number): void {
 }
 
 const crosshair = document.getElementById('crosshair')!;
-let crosshairFrame = 0;
+const crosshairTimer = new Timer(CROSSHAIR_SECONDS);
 let crosshairPixels = new Uint8Array(0);
 
 /**
@@ -1143,7 +1223,7 @@ let crosshairPixels = new Uint8Array(0);
  * view is drawn: the picture is lost once the frame is shown.
  */
 function updateCrosshair(): void {
-  if (ended || crosshairFrame++ % CROSSHAIR_FRAMES !== 0) return;
+  if (ended || !crosshairTimer.due()) return;
   const gl = renderer.getContext();
   const size = Math.round(CROSSHAIR_PIXELS * renderer.getPixelRatio());
   const length = 4 * size * size;
@@ -1202,7 +1282,7 @@ function select(i: number | null): void {
   showPortrait(i);
   updateGuide();
   updateHud();
-  panelFrame = 0;
+  panelTimer.reset();
   updatePanel();
 }
 
@@ -1332,12 +1412,12 @@ function orbit(i: number): { period: number; around: string } | null {
 const formatMass = (kind: Kind, mass: number) =>
   kind === 'star' ? `${mass.toFixed(3)} Sun masses` : `${(mass / EARTH_MASS).toPrecision(3)} Earth masses`;
 
-let panelFrame = 0;
+const panelTimer = new Timer(TEXT_SECONDS);
 const mainAxis = new THREE.Vector3();
 
 /** The selected body's portrait caption: what it is, its numbers, and how to get to it. */
 function updatePanel(): void {
-  if (selected === null || panelFrame++ % LABEL_TEXT_EVERY !== 0) return;
+  if (selected === null || !panelTimer.due()) return;
   const i = selected, body = bodies[i];
   const kind = body.parent !== null
     ? `${body.kind === 'base' ? 'orbiting' : 'moon of'} ${bodies[body.parent].name}`
@@ -1383,25 +1463,46 @@ function updatePanel(): void {
   panelInfo.innerHTML = lines.join('\n');
 }
 
-// timeWarp integration steps per rendered frame, until the ship crashes; then time stops. Every
-// step is the same as at x1, so speeding time up changes nothing but how fast it passes. A pause
-// takes no steps, but the view, labels and guidance still follow clicks.
-renderer.setAnimationLoop(() => {
+/** When the last frame was, milliseconds, and the part of the next step that has passed already. */
+let lastFrame: number | null = null;
+let stepPart = 0;
+
+// timeWarp integration steps per STEP_SECONDS of real time, whatever the frame rate, until the ship
+// crashes; then time stops. Every step is the same as at x1, so speeding time up changes nothing but
+// how fast it passes. A pause takes no steps, but the view, labels and guidance still follow clicks.
+renderer.setAnimationLoop((time: number) => {
+  const passed = lastFrame === null ? 0 : THREE.MathUtils.clamp((time - lastFrame) / 1000, 0, MAX_FRAME_SECONDS);
+  lastFrame = time;
   if (!ended) {
-    const input = readInput();
-    const steps = paused ? 0 : timeWarp;
-    for (let n = 0; n < steps && !ended; n++) {
+    if (paused) takeKeys(time);
+    let input = readInput();
+    const seconds = paused ? 0 : passed;
+    /** Real time from one step to the next. */
+    const interval = STEP_SECONDS / timeWarp;
+    stepPart += seconds / interval;
+    const steps = Math.floor(stepPart);
+    stepPart -= steps;
+    // On a fast screen many frames take no step: then there is nothing new to calculate.
+    const moved = steps > 0 || paused;
+    for (let n = 1; n <= steps && !ended; n++) {
+      // The last step was stepPart of a step ago.
+      takeKeys(time - 1000 * interval * (steps - n + stepPart));
+      input = readInput();
       relativePositions(beforeStep);
       ship.computeGravity(ephemeris);
       ship.step(input, system.dt);
       ephemeris.advance();
       // The game is won once the last base goes: nothing can spoil it while that blows up.
       const collision = allDestroyed() ? null : findCollision();
-      if (collision) crash(collision);
-    }
-    if (lasers.update(!paused && !ended && powered() === 'lasers', paused ? 0 : STEP_SECONDS)) {
-      sound.laser();
-      shootBases();
+      if (collision) {
+        crash(collision);
+        break;
+      }
+      if (lasers.update(powered() === 'lasers', interval)) {
+        sound.laser();
+        shootBases();
+      }
+      updateBases(interval, powered() !== null);
     }
     if (paused) {
       sound.update(false, 0);
@@ -1409,14 +1510,14 @@ renderer.setAnimationLoop(() => {
       const { pitch, yaw, roll } = ship.fired;
       sound.update(input.thrust, Math.abs(pitch) + Math.abs(yaw) + Math.abs(roll) + Math.abs(input.translate));
     }
-    updateMeshes();
-    updateBases(paused ? 0 : STEP_SECONDS, powered() !== null);
-    updateBodyPaths();
+    updateMeshes(ended ? 0 : 1 - stepPart);
+    drawBases(seconds);
+    if (moved) updateBodyPaths();
     if (!ended) {
-      updateShipPath(coastPath, coastPredictor, 0);
-      updateShipPath(burnPath, burnPredictor, ship.thrust);
+      updateShipPath(coastPath, coastPredictor, 0, moved);
+      updateShipPath(burnPath, burnPredictor, ship.thrust, moved);
       const { x, y, z } = ship.mainAxis(mainAxis);
-      guidance.update(ephemeris.step, ship, [x, y, z], input.thrust, input.translate);
+      guidance.update(ephemeris.step, ship, [x, y, z], input.thrust, input.translate, moved);
       updateGuide();
     }
     updateWarning(input.thrust);

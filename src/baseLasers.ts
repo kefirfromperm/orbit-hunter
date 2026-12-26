@@ -93,7 +93,7 @@ export class BaseLasers {
   /** The part of the next pulse that is due already, and the laser that fired last. */
   private due = 0;
   private last = 0;
-  /** Whether it has been firing in the last frame. */
+  /** Whether it has been firing in the last step. */
   firing = false;
 
   /** The guns are in the base's frame, in base radii. */
@@ -105,9 +105,9 @@ export class BaseLasers {
   }
 
   /**
-   * Call every frame, seconds of real time long, with where the base is from the ship and how it is turned,
+   * Call every step, seconds of real time long, with where the base is from the ship and how it is turned,
    * whether anything keeps it from firing at the ship, and whether it sees the ship. The lasers facing the ship
-   * take turns. Returns whether a pulse is fired in this frame, and whether one hits the ship.
+   * take turns. Returns whether a pulse is fired in this step, and whether one hits the ship.
    */
   update(base: THREE.Vector3, turn: THREE.Quaternion, clear: boolean, sees: boolean, seconds: number): 'hit' | 'miss' | null {
     this.unseen = sees ? 0 : this.unseen + seconds;
@@ -129,8 +129,12 @@ export class BaseLasers {
         else result ??= 'miss';
       }
     }
-    for (const beam of this.beams) beam.update(base, seconds);
     return result;
+  }
+
+  /** Shows the beams. Call every frame, seconds of real time long, with where the base is drawn. */
+  draw(base: THREE.Vector3, seconds: number): void {
+    for (const beam of this.beams) beam.update(base, seconds);
   }
 
   hide(): void {

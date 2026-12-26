@@ -32,7 +32,7 @@ export interface Body {
 
 export interface StarSystem {
   bodies: Body[];
-  /** Simulated years per integration step; one step is taken per rendered frame. */
+  /** Simulated years per integration step; one step is taken per STEP_SECONDS of real time. */
   dt: number;
   outermostPlanetPeriod: number;
   outermostPlanetDistance: number;

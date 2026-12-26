@@ -5,7 +5,7 @@ import { accelerationAt } from './physics';
 /** Angular acceleration from a held rotation key, radians per real second². */
 const ANGULAR_ACCELERATION = 0.5;
 
-/** Rotation keys pressed this frame: each value is -1, 0 or 1. */
+/** Rotation keys pressed in a step: each value is -1, 0 or 1. */
 export interface RotationInput {
   /** Nose up (+1) or down (-1). */
   pitch: number;
@@ -41,7 +41,7 @@ export class Ship {
   readonly vel = new Float64Array(3);
   readonly orientation = new THREE.Quaternion();
   /**
-   * Spin in the ship's own frame (x: pitch, y: yaw, z: roll), radians per real second. Every frame
+   * Spin in the ship's own frame (x: pitch, y: yaw, z: roll), radians per real second. Every step
    * a rotation key is pressed changes it by exactly one click, so it is always a whole number of
    * clicks per axis, kept in spin.
    */
@@ -53,8 +53,8 @@ export class Ship {
   /** Main engine acceleration, AU per simulated year². */
   readonly thrust: number;
   /** Real seconds per step. */
-  private readonly frameSeconds: number;
-  /** Spin change from one frame of a pressed key, radians per real second. */
+  private readonly stepSeconds: number;
+  /** Spin change from one step of a pressed key, radians per real second. */
   private readonly click: number;
   /** Acceleration when the maneuvering thrusters push along the main axis, AU per simulated year². */
   private readonly push: number;
@@ -69,11 +69,11 @@ export class Ship {
   private readonly target = new THREE.Vector3();
   private readonly inverse = new THREE.Quaternion();
 
-  /** frameSeconds: the real time every step takes. */
-  constructor(thrust: number, push: number, frameSeconds: number) {
+  /** stepSeconds: the real time every step takes at the natural time speed. */
+  constructor(thrust: number, push: number, stepSeconds: number) {
     this.thrust = thrust;
-    this.frameSeconds = frameSeconds;
-    this.click = ANGULAR_ACCELERATION * frameSeconds;
+    this.stepSeconds = stepSeconds;
+    this.click = ANGULAR_ACCELERATION * stepSeconds;
     this.push = push;
   }
 
@@ -85,7 +85,7 @@ export class Ship {
     accelerationAt(bodies.mass, bodies.positions, bodies.offset(0), this.pos[0], this.pos[1], this.pos[2], this.gravity);
   }
 
-  /** Advances the ship by dt simulated years (one frame of real time). */
+  /** Advances the ship by dt simulated years (stepSeconds of real time). */
   step(input: ShipInput, dt: number): void {
     // Attitude: keys change the spin, which persists until countered (real time). The pilot's
     // keys take over from the autopilot.
@@ -100,7 +100,7 @@ export class Ship {
     spin[1] += keys.yaw;
     spin[2] += keys.roll;
     this.angularVelocity.set(spin[0], spin[1], spin[2]).multiplyScalar(this.click);
-    const angle = this.angularVelocity.length() * this.frameSeconds;
+    const angle = this.angularVelocity.length() * this.stepSeconds;
     if (angle > 0) {
       this.axis.copy(this.angularVelocity).normalize();
       this.orientation.multiply(this.turn.setFromAxisAngle(this.axis, angle)).normalize();
@@ -115,7 +115,7 @@ export class Ship {
     }
   }
 
-  /** The rotation keys the autopilot presses this frame. */
+  /** The rotation keys the autopilot presses in this step. */
   private steer(): RotationInput {
     const [pitch, yaw, roll] = this.spin;
     // The turn still to go, as a rotation vector in the ship's frame (its z part is always 0).
@@ -152,15 +152,24 @@ export class Ship {
 
   /**
    * The key press (-1, 0 or 1) on one axis for the fastest turn by angle radians that still stops
-   * exactly there: it heads for the highest spin from which braking one click per frame, as the
+   * exactly there: it heads for the highest spin from which braking one click per step, as the
    * pilot would, covers no more than the angle, and holds it until braking has to begin.
    */
   private towards(angle: number, spin: number): number {
-    // With n clicks of spin after this frame's press, this frame and braking turn by
-    // n + (n - 1) + ... + 1 = n(n + 1) / 2 frames' worth of one click.
-    const perClick = this.click * this.frameSeconds;
+    // With n clicks of spin after this step's press, this step and braking turn by
+    // n + (n - 1) + ... + 1 = n(n + 1) / 2 steps' worth of one click.
+    const perClick = this.click * this.stepSeconds;
     const n = Math.floor((Math.sqrt(1 + (8 * Math.abs(angle)) / perClick) - 1) / 2);
     return Math.sign(Math.sign(angle) * n - spin);
+  }
+
+  /** The orientation the given part of a step, 0 to 1, before now, into out. */
+  orientationBefore(part: number, out: THREE.Quaternion): THREE.Quaternion {
+    const angle = this.angularVelocity.length() * this.stepSeconds * part;
+    out.copy(this.orientation);
+    if (angle === 0) return out;
+    this.axis.copy(this.angularVelocity).normalize();
+    return out.multiply(this.turn.setFromAxisAngle(this.axis, -angle));
   }
 
   /** Unit vector of the main axis (where the cockpit looks and the engine pushes), into out. */

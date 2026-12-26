@@ -24,7 +24,7 @@ export function orbitRadius(radius: number, hill: number): number {
 export function orbitWay(radius: number, hill: number): 1 | -1 {
   return orbitRadius(radius, hill) < PROGRADE_HILL * hill ? 1 : -1;
 }
-/** Real time covered by one integration step: one frame at 60 fps. */
+/** Real time covered by one integration step at the natural time speed, whatever the frame rate. */
 export const STEP_SECONDS = 1 / 60;
 /**
  * Main engine thrust, as a multiple of the star(s)' gravity at the innermost planet's orbit, so the

@@ -84,6 +84,12 @@ export class Path {
     return this.line.visible;
   }
 
+  /** Draws it from there on: where the positions are relative to. */
+  moveTo(origin: THREE.Vector3): void {
+    this.line.position.copy(origin);
+    this.arrow.position.copy(origin);
+  }
+
   /**
    * Takes the first count samples written to positions, the j-th at sampleStep(phase, j), of a
    * path through length steps.
