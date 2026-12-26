@@ -566,7 +566,7 @@ function nextOrder(selected: number): Order | null {
   const seconds = naturalSeconds(guidance.change) / timeWarp;
   const time = Number.isFinite(seconds) ? seconds < 60 ? `${seconds.toFixed(seconds < 10 ? 1 : 0)} s` : formatDuration(guidance.change) : null;
   // A key held that should not be comes first.
-  const wrong = Object.values(ORDERS).find((o) => held.has(o.held) && !(burning && aligned && o === next));
+  const wrong = Object.values(ORDERS).find((o) => isHeld(o.held) && !(burning && aligned && o === next));
   const turn = `TURN ${angle.toFixed(0)}° TO THE YELLOW MARKER`;
   if (wrong) return { now: `${wrong.what.toUpperCase()} OFF`, then: aligned ? 'next: keep on the yellow marker' : `next: turn ${angle.toFixed(0)}° to the yellow marker`, look: 'stop' };
   if (burning && next) {
@@ -660,9 +660,9 @@ function updateHud(): void {
     `pitch  ${degPerSecond(w.x)}\n` +
     `yaw    ${degPerSecond(w.y)}\n` +
     `roll   ${degPerSecond(w.z)}${AUTOPILOT_LABEL[ship.autopilot]}\n` +
-    `time   ${paused ? '   paused' : `x${timeWarp}`.padStart(9)}      (${paused ? 'P resumes' : '+ and - change, P pauses'})\n` +
+    `time   ${paused ? '   paused' : `x${timeWarp}`.padStart(9)}      (${helpShown ? 'H closes help' : paused ? 'P resumes' : '+ and - change, P pauses'})\n` +
     `detector  ${baseStatus()}\n` +
-    `<span class="hint">${selected === null ? 'click a body to fly to it' : 'Esc drops the target'}</span>`;
+    `<span class="hint">${selected === null ? 'click a body to fly to it' : 'Esc drops the target'}, H shows help</span>`;
 }
 
 /**
@@ -929,16 +929,36 @@ window.addEventListener('resize', () => {
 // Ins and Del push gently forward and backward with the maneuvering thrusters, Enter fires the
 // lasers. The main engine and the lasers never work together: see powered().
 // Autopilot, which steers with the same keys: 5 stops all rotation, Home turns the nose along the
-// direction of motion and End against it, each then letting go. M mutes the sounds, T
+// direction of motion and End against it, each then letting go. LETTER_KEYS do the same with the left
+// hand steering and the right one on the engine and the lasers. M mutes the sounds, T
 // hides and shows the bodies' paths. + and - speed time up and slow it down: x1, x2, x4, x8.
-// P pauses the game and resumes it. After a crash or a win, Enter starts a new game in a new star system.
+// P pauses the game and resumes it. H shows the help, which pauses the game too, and H or Esc closes it. After a crash or a win, Enter starts a new game in a new star system.
 const sound = new EngineSound();
 let timeWarp = TIME_WARPS[0];
+/** Whether the player paused the game with P. It stays so when the help is closed. */
+let pausedByPlayer = false;
+let helpShown = false;
+/** Whether time stands still, for either reason. */
 let paused = false;
 const pausedBanner = document.getElementById('paused')!;
+const help = document.getElementById('help')!;
+function updatePause(): void {
+  paused = pausedByPlayer || helpShown;
+  pausedBanner.style.display = pausedByPlayer && !helpShown && !ended ? '' : 'none';
+  help.style.display = helpShown ? '' : 'none';
+  updateHud();
+}
 const FASTER_KEYS = new Set(['Equal', 'NumpadAdd']);
 const SLOWER_KEYS = new Set(['Minus', 'NumpadSubtract']);
-const held = new Set<string>();
+/** The control keys held down: which physical key (its code), and what it does, as in CONTROL_KEYS. */
+const held = new Map<string, string>();
+/** Letters, by their place on the keyboard whatever its layout, and the keys they stand for. */
+const LETTER_KEYS = new Map([
+  ['KeyW', 'ArrowUp'], ['KeyS', 'ArrowDown'], ['KeyA', 'ArrowLeft'], ['KeyD', 'ArrowRight'],
+  ['KeyQ', 'PageUp'], ['KeyE', 'PageDown'], ['KeyR', 'Insert'], ['KeyF', 'Delete'],
+  ['KeyZ', 'Home'], ['KeyX', '5'], ['KeyC', 'End'],
+  ['KeyK', ' '], ['KeyL', 'Enter'],
+]);
 const CONTROL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Insert', 'Delete', ' ', 'Enter']);
 const AUTOPILOT_KEYS = new Map<string, Autopilot>([['Home', 'prograde'], ['End', 'retrograde']]);
 window.addEventListener('keydown', (e) => {
@@ -955,6 +975,15 @@ window.addEventListener('keydown', (e) => {
     }
     return;
   }
+  // Not with Ctrl and the like: those are the browser's own shortcuts.
+  const helpKey = e.code === 'KeyH' && !e.ctrlKey && !e.metaKey && !e.altKey;
+  if (helpKey || (helpShown && e.key === 'Escape')) {
+    if (!e.repeat) {
+      helpShown = !helpShown;
+      updatePause();
+    }
+    return;
+  }
   if (e.key === 'Escape') {
     select(null);
     return;
@@ -965,10 +994,9 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.code === 'KeyP') {
-    if (!e.repeat) {
-      paused = !paused;
-      pausedBanner.style.display = paused ? '' : 'none';
-      updateHud();
+    if (!e.repeat && !helpShown) {
+      pausedByPlayer = !pausedByPlayer;
+      updatePause();
     }
     return;
   }
@@ -980,27 +1008,32 @@ window.addEventListener('keydown', (e) => {
     updateHud();
     return;
   }
-  const autopilot = e.code === 'Digit5' || e.code === 'Numpad5' ? 'stop' : AUTOPILOT_KEYS.get(e.key);
+  const letter = LETTER_KEYS.get(e.code);
+  // Ctrl+R and the like are the browser's.
+  if (letter && (e.ctrlKey || e.metaKey || e.altKey)) return;
+  const key = letter ?? e.key;
+  const autopilot = key === '5' || e.code === 'Digit5' || e.code === 'Numpad5' ? 'stop' : AUTOPILOT_KEYS.get(key);
   if (autopilot) {
     e.preventDefault();
     if (!paused) ship.autopilot = autopilot;
     return;
   }
-  if (!CONTROL_KEYS.has(e.key)) return;
+  if (!CONTROL_KEYS.has(key)) return;
   e.preventDefault();
   // Held through a pause, a key does nothing until the pause ends.
-  held.add(e.key);
+  held.set(e.code, key);
 });
-window.addEventListener('keyup', (e) => held.delete(e.key));
+window.addEventListener('keyup', (e) => held.delete(e.code));
 window.addEventListener('blur', () => held.clear());
 
-const axis = (plus: string, minus: string) => (held.has(plus) ? 1 : 0) - (held.has(minus) ? 1 : 0);
+const isHeld = (key: string) => [...held.values()].includes(key);
+const axis = (plus: string, minus: string) => (isHeld(plus) ? 1 : 0) - (isHeld(minus) ? 1 : 0);
 /**
  * What the reactor powers, the engine or the lasers, never both: with both keys held, the one
- * pressed first (a Set keeps the order), until it is released.
+ * pressed first (a Map keeps the order), until it is released.
  */
 function powered(): 'engine' | 'lasers' | null {
-  for (const key of held) {
+  for (const key of held.values()) {
     if (key === ' ') return 'engine';
     if (key === 'Enter') return 'lasers';
   }

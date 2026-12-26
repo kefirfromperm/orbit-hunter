@@ -48,11 +48,11 @@ To turn the ship the thrusters fire in balanced groups, so they do not push it a
 
 | Turn | Keys | Nozzles that fire |
 |---|---|---|
-| Nose up | ↑ | forward ones on the upper wings, aft ones on the lower |
-| Nose down | ↓ | aft ones on the upper wings, forward ones on the lower |
-| Nose left | ← | forward ones on the left wings, aft ones on the right |
-| Nose right | → | aft ones on the left wings, forward ones on the right |
-| Roll left, right | PgUp, PgDn | one side nozzle on every wing |
+| Nose up | W, ↑ | forward ones on the upper wings, aft ones on the lower |
+| Nose down | S, ↓ | aft ones on the upper wings, forward ones on the lower |
+| Nose left | A, ← | forward ones on the left wings, aft ones on the right |
+| Nose right | D, → | aft ones on the left wings, forward ones on the right |
+| Roll left, right | Q, E or PgUp, PgDn | one side nozzle on every wing |
 
 ## How it trims its orbit
 
@@ -64,7 +64,7 @@ planets and moons too light for the main engine: that brings the ship to a stop 
 thrusters do the rest. `orbitMeans` in `src/reach.ts` tells which bodies can be orbited and how;
 around some moons no low orbit holds, and a few are too light even for the thrusters. The alien
 bases are only around planets that can be orbited, and around moons of those that can be orbited too.
-With the nose along the motion (Home), Ins raises the far side of the orbit and Del lowers it.
+With the nose along the motion (Z or Home), R or Ins raises the far side of the orbit and F or Del lowers it.
 Around heavier bodies the main engine does the insertion, and the thrusters the short burns after
 that: a moment too long matters much less with them.
 
@@ -79,14 +79,14 @@ The guidance to a base already selected goes on to its orbit meanwhile.
 
 | Push | Keys | Nozzles that fire |
 |---|---|---|
-| Forward | Ins | aft ones on every wing |
-| Backward | Del | forward ones on every wing |
+| Forward | R, Ins | aft ones on every wing |
+| Backward | F, Del | forward ones on every wing |
 
 They work together with turning, the autopilot, the main engine and the lasers.
 
 ## Lasers
 
-Hold Enter to fire all four, ten pulses a second. The beams are instant, reach endlessly far and can
+Hold L or Enter to fire all four, ten pulses a second. The beams are instant, reach endlessly far and can
 fire for as long as the pilot likes. The lasers and the main engine cannot work at the same time: while one works, the
 key of the other does nothing until the first is released.
 
