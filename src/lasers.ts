@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 
 /** Time from one pulse to the next, seconds. Every pulse is one hit. */
-const PULSE_INTERVAL = 0.5;
+const PULSE_INTERVAL = 0.1;
 /** Time constant with which a pulse's flash fades, seconds. */
-const PULSE_FADE = 0.09;
+const PULSE_FADE = 0.025;
 /** A beam's radius and its distance from the main axis (as in docs/spaceship-model), metres. */
 const BEAM_RADIUS = 0.06;
 const BEAM_OFFSET = 4.15;
@@ -36,7 +36,7 @@ const fragmentShader = `
   }`;
 
 /**
- * The four lasers on the wings, as the cockpit sees them. They fire pulses, all four at once.
+ * The four lasers on the wings, as the cockpit sees them. They fire rapid pulses, all four at once.
  * The beams are parallel to the main axis, instant and endless, so every pulse flashes along its
  * whole beam at once, and in perspective the beams run along the diagonals from the corners of the
  * 90 degree view to its very centre, ever thinner. The wings are metres long and bodies are
@@ -74,7 +74,8 @@ export class Lasers {
   update(firing: boolean, seconds: number): boolean {
     this.age += seconds;
     const pulse = firing && this.age >= PULSE_INTERVAL;
-    if (pulse) this.age = 0;
+    // What is over the interval counts for the next pulse, so that they keep their rate.
+    if (pulse) this.age = this.age < 2 * PULSE_INTERVAL ? this.age - PULSE_INTERVAL : 0;
     // A pulse flashes to its end, though the key was only tapped.
     this.mesh.visible = this.age < PULSE_INTERVAL;
     this.brightness.value = Math.exp(-this.age / PULSE_FADE);

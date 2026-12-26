@@ -86,7 +86,7 @@ They work together with turning, the autopilot, the main engine and the lasers.
 
 ## Lasers
 
-Hold Enter to fire all four, two pulses a second. The beams are instant, reach endlessly far and can
+Hold Enter to fire all four, ten pulses a second. The beams are instant, reach endlessly far and can
 fire for as long as the pilot likes. The lasers and the main engine cannot work at the same time: while one works, the
 key of the other does nothing until the first is released.
 
@@ -97,9 +97,13 @@ key of the other does nothing until the first is released.
 - Its size and mass play no part in the physics: it is a point that gravity pulls but that pulls
   nothing itself. Touching any body is a crash, and there is no landing gear.
 - Propellant is unlimited.
-- The lasers only harm the alien bases: every pulse is one hit. The first breaks
-  out the outer layer at that spot, the second, if at the same spot, the middle one, and the third sets off the
-  energy centre, like a hydrogen bomb. Where a base is open to its energy centre, one hit is enough.
+- The lasers only harm the alien bases: every pulse is one hit, and every layer takes two at the same
+  spot: the first cracks it, the second breaks it out. Two open the outer layer, two more the middle one, and two
+  on the energy centre set it off, like a hydrogen bomb. Where a base is open to its energy centre, two are enough.
+- The bases fire back, two pulses a second, but only see the ship while its main engine or lasers work, with
+  nothing in the way, within 1,000,000 km. The maneuvering thrusters do not give it away. They aim to within
+  1 degree, and their beams are 2 km wide: a pulse hits about once in 300 from 1000 km, and next to never from
+  afar. One hit destroys the ship. See `src/baseLasers.ts`.
 - The engine's thrust depends on the star system: twice the gravity of its star or stars at the
   innermost planet's orbit.
 

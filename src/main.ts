@@ -11,6 +11,7 @@ import { PATH_CAPACITY } from './guidance';
 import { engineAcceleration, pushAcceleration, STEP_SECONDS, tooHeavy } from './reach';
 import { surfaceMaterial } from './surface';
 import { aimLasers, Detector, Explosion, impactSprite, inTheWay } from './base';
+import { BaseLasers } from './baseLasers';
 import type { AlienBase } from './baseDamage';
 import { createBases } from './baseDesigns';
 import { Path, SAMPLE_STEPS, sampleCapacity, sampleStep, type PathStyle } from './trajectory';
@@ -267,16 +268,20 @@ interface BaseState {
   index: number;
   alien: AlienBase;
   detector: Detector;
+  lasers: BaseLasers;
   /** The body it is hidden behind, its index in the bodies, or -1. */
   behind: number;
   signal: boolean;
   located: boolean;
+  /** Whether it sees the ship, and so fires at it: only while the ship's main engine or lasers work. */
+  sees: boolean;
   destroyed: boolean;
 }
 const bases: BaseState[] = baseIndices.map((index, k) => {
   const detector = new Detector(start.length());
-  scene.add(detector.mesh);
-  return { index, alien: alienBases[k], detector, behind: -1, signal: false, located: false, destroyed: false };
+  const lasers = new BaseLasers();
+  scene.add(detector.mesh, lasers.group);
+  return { index, alien: alienBases[k], detector, lasers, behind: -1, signal: false, located: false, sees: false, destroyed: false };
 });
 /** The base at an index of the bodies; undefined for other bodies. */
 const baseAt = (i: number): BaseState | undefined => bases[baseIndices.indexOf(i)];
@@ -298,8 +303,8 @@ const impactAt = new THREE.Vector3();
 scene.add(impact);
 const victory = document.getElementById('victory')!;
 
-/** Call every frame, seconds long, once the meshes are in place. */
-function updateBases(seconds: number): void {
+/** Call every frame, seconds long, once the meshes are in place, with whether the ship's main engine or lasers work. */
+function updateBases(seconds: number, glowing: boolean): void {
   impactAge += seconds;
   impact.visible = impactAge < IMPACT_SECONDS;
   if (impact.visible) {
@@ -319,6 +324,10 @@ function updateBases(seconds: number): void {
     bodyPaths[index].visible = pathsShown && base.located;
     detector.update(base.signal && d >= BASE_SIGHT ? at : null, bodies[index].radius, seconds);
     alien.update(seconds);
+    base.sees = glowing && !ended && base.located;
+    const shot = base.lasers.update(at, base.sees, seconds);
+    if (shot) sound.laser(true);
+    if (shot === 'hit') lose(`You were shot down by ${bodies[index].name}.`);
   }
   if (!exploding) return;
   explosion.update(meshes[exploding.index].position, seconds);
@@ -328,8 +337,8 @@ function updateBases(seconds: number): void {
 const toBase = new THREE.Vector3();
 const toBaseFrame = new THREE.Quaternion();
 /**
- * One pulse of the lasers: it breaks out what it hits of the nearest base, or, if it gets through to the
- * energy centre, blows the whole base up.
+ * One pulse of the lasers: it cracks or breaks out what it hits of the nearest base, or, the second time it gets
+ * through to the energy centre, blows the whole base up.
  */
 function shootBases(): void {
   const pos = ephemeris.positions, now = ephemeris.offset(0), axis = ship.mainAxis(mainAxis);
@@ -376,7 +385,7 @@ function win(): void {
   coastPath.visible = burnPath.visible = false;
   updateGuide();
   sound.update(false, 0);
-  lasers.update(false, 0);
+  lasers.update(false, Infinity);
   victory.style.display = '';
   document.getElementById('crosshair')!.style.display = 'none';
 }
@@ -385,6 +394,8 @@ function win(): void {
 function baseStatus(): string {
   const left = bases.filter((base) => !base.destroyed);
   if (left.length === 0) return '<span class="done">all alien bases destroyed</span>';
+  const firing = left.find((base) => base.sees);
+  if (firing) return `<span class="signal">${bodies[firing.index].name} sees you and fires!</span>`;
   const located = left.find((base) => base.located), signals = left.filter((base) => base.signal).length;
   const hidden = selected === null ? undefined : left.find((base) => base.index === selected && !base.located);
   const seen = hidden
@@ -499,10 +510,11 @@ interface Order {
   look?: 'on' | 'stop';
 }
 
+/** What the orders name, by what it does: the pilot has to know the keys. */
 const ORDERS = {
-  engine: { key: 'Space', held: ' ', what: 'main engine' },
-  forward: { key: 'Ins', held: 'Insert', what: 'thrusters forward' },
-  backward: { key: 'Del', held: 'Delete', what: 'thrusters backward' },
+  engine: { held: ' ', what: 'main engine' },
+  forward: { held: 'Insert', what: 'thrusters forward' },
+  backward: { held: 'Delete', what: 'thrusters backward' },
 };
 
 function currentOrder(): Order | null {
@@ -533,7 +545,7 @@ function nextOrder(selected: number): Order | null {
   if (guidance.status === 'arrived') {
     if (base) {
       if (!base.located) return { now: `WAIT: ${body.name} IS HIDDEN`, then: 'next: fire when it comes out' };
-      return { now: 'FIRE: ENTER', then: 'aim at the glowing energy centre: every hit on one spot opens a layer', look: 'on' };
+      return { now: 'FIRE LASERS', then: 'aim at the glowing energy centre: two hits on one spot open a layer', look: 'on' };
     }
     // Only what can be seen from here counts.
     const seen = bases.filter((b) => b.located);
@@ -556,12 +568,12 @@ function nextOrder(selected: number): Order | null {
   // A key held that should not be comes first.
   const wrong = Object.values(ORDERS).find((o) => held.has(o.held) && !(burning && aligned && o === next));
   const turn = `TURN ${angle.toFixed(0)}° TO THE YELLOW MARKER`;
-  if (wrong) return { now: `RELEASE ${wrong.key.toUpperCase()}`, then: aligned ? 'next: keep on the yellow marker' : `next: turn ${angle.toFixed(0)}° to the yellow marker`, look: 'stop' };
+  if (wrong) return { now: `${wrong.what.toUpperCase()} OFF`, then: aligned ? 'next: keep on the yellow marker' : `next: turn ${angle.toFixed(0)}° to the yellow marker`, look: 'stop' };
   if (burning && next) {
-    if (!aligned) return { now: turn, then: `next: hold ${next.key} at once (${next.what})` };
-    return { now: `HOLD ${next.key.toUpperCase()}: ${next.what.toUpperCase()}`, then: time ? `next: release in ${time}` : 'next: release when told', look: 'on' };
+    if (!aligned) return { now: turn, then: `next: ${next.what} at once` };
+    return { now: next.what.toUpperCase(), then: time ? `next: off in ${time}` : 'next: off when told', look: 'on' };
   }
-  const then = next && time ? `next: hold ${next.key} in ${time} (${next.what})` : 'next: wait for the plan';
+  const then = next && time ? `next: ${next.what} in ${time}` : 'next: wait for the plan';
   return { now: aligned ? 'WAIT ON THE YELLOW MARKER' : turn, then };
 }
 
@@ -880,7 +892,6 @@ const gameOver = document.getElementById('gameover')!;
 
 /** Puts the ship on the body's surface where it hit, and ends the game there. */
 function crash({ body, at, speed }: Collision): void {
-  ended = true;
   const p = ephemeris.offset(0) + 3 * body;
   const { radius } = bodies[body];
   const altitude = Math.max(WRECK_ALTITUDE * radius, WRECK_MIN_ALTITUDE_IN_NEAR * camera.near);
@@ -889,14 +900,20 @@ function crash({ body, at, speed }: Collision): void {
     ship.pos[k] = ephemeris.positions[p + k] + lift * at[k];
     ship.vel[k] = ephemeris.velocity[3 * body + k];
   }
+  lose(`You crashed into ${bodies[body].name} at ${formatSpeed(speed * KM_S_PER_AU_YEAR)} km/s.`);
+}
+
+/** The ship is lost: the game ends there, and says why. */
+function lose(cause: string): void {
+  ended = true;
   ship.angularVelocity.set(0, 0, 0);
   held.clear();
+  lasers.update(false, Infinity);
+  for (const base of bases) base.lasers.hide();
   coastPath.visible = burnPath.visible = false;
   updateGuide();
   sound.crash();
-  const kmS = speed * KM_S_PER_AU_YEAR;
-  gameOver.querySelector('.cause')!.textContent =
-    `You crashed into ${bodies[body].name} at ${formatSpeed(kmS)} km/s.`;
+  gameOver.querySelector('.cause')!.textContent = cause;
   gameOver.style.display = '';
   document.getElementById('crosshair')!.style.display = 'none';
 }
@@ -1360,7 +1377,7 @@ renderer.setAnimationLoop(() => {
       sound.update(input.thrust, Math.abs(pitch) + Math.abs(yaw) + Math.abs(roll) + Math.abs(input.translate));
     }
     updateMeshes();
-    updateBases(paused ? 0 : STEP_SECONDS);
+    updateBases(paused ? 0 : STEP_SECONDS, powered() !== null);
     updateBodyPaths();
     if (!ended) {
       updateShipPath(coastPath, coastPredictor, 0);

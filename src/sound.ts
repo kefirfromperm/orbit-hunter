@@ -30,6 +30,8 @@ const LASER_START_HZ = 2400;
 const LASER_END_HZ = 180;
 const LASER_SECONDS = 0.14;
 const LASER_VOLUME = 0.16;
+/** The pitch of the alien bases' lasers, next to the ship's. */
+const ALIEN_LASER_PITCH = 0.45;
 /** Each pulse's pitch differs at random by up to this fraction, so a burst does not sound mechanical. */
 const LASER_PITCH_SPREAD = 0.06;
 /** The collision alarm: two short tones, Hz, each this long, seconds. */
@@ -117,13 +119,13 @@ export class EngineSound {
     oscillator.stop(end);
   }
 
-  /** Plays one pulse of the lasers. */
-  laser(): void {
+  /** Plays one pulse of the ship's lasers, or, deeper, of an alien base's. */
+  laser(alien = false): void {
     const context = this.context;
     if (!context) return;
     const now = context.currentTime;
     const end = now + LASER_SECONDS;
-    const pitch = 1 + LASER_PITCH_SPREAD * (Math.random() * 2 - 1);
+    const pitch = (alien ? ALIEN_LASER_PITCH : 1) * (1 + LASER_PITCH_SPREAD * (Math.random() * 2 - 1));
     const gain = context.createGain();
     // A short ramp at the start, or it would click.
     gain.gain.setValueAtTime(0, now);

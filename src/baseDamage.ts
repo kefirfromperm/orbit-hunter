@@ -2,17 +2,21 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 // How the alien base comes apart. It is made of parts, each a solid of its own, in an outer and a middle
-// layer round the energy centre. A hit of the lasers breaks all of the layer it strikes first out at that spot,
-// and the pieces drift away, tumbling and cooling. So the first hit opens the outer layer, the second, if at the same spot,
-// the middle one, and the third gets to the energy centre, which goes off at once. Where the base is open to
-// begin with, a single hit through the window does it.
+// layer round the energy centre. Every layer takes two direct hits of the lasers: the first
+// cracks what it strikes first, which glows, and the second, if at the same spot, breaks it out, and the pieces drift
+// away, tumbling and cooling. So two hits open the outer layer, two more the middle one, and two on the energy
+// centre set it off. Where the base is open to begin with, two hits through the window do it.
 //
 // The parts share one geometry. Every vertex knows its part's centre and state, and the shaders move
 // it, so the portrait of the base, which shares geometry and materials, shows the damage too.
 
 /** What is hit farther than this from the centre, in base radii, is the outer layer, the rest is the middle one. */
 const OUTER_LAYER = 0.65;
-/** A hit breaks the parts of its layer along the beam, and those with their centres this near, in base radii; it leaves others up to the second glowing. */
+/** Hits it takes to set off the energy centre; a layer is cracked by the first hit and broken by the second. */
+const CORE_HITS = 2;
+/** How brightly cracked parts glow, 0..1. */
+const CRACK_HEAT = 0.9;
+/** Two hits break the parts of their layer along the beam, and those with their centres this near, in base radii; others up to the second are left glowing. */
 const BLAST_RADIUS = 0.36;
 const SCORCH_RADIUS = 0.55;
 /** Through a hole shot into the base, the beam passing this near the energy centre, in base radii, still sets it off; through a window it has to hit. */
@@ -73,6 +77,8 @@ interface Part {
   centre: THREE.Vector3;
   radius: number;
   heat: number;
+  /** Hit once: the next hit breaks it off. */
+  cracked: boolean;
   broken: boolean;
 }
 
@@ -96,6 +102,7 @@ export class AlienBase {
   private readonly speed = { value: DRIFT_SPEED };
   /** Parts not broken off yet. */
   intact: number;
+  private coreHits = 0;
   private throb = 0;
 
   /** Every geometry in hull, none of them indexed, is a part; a lamp belongs to the part nearest to it. */
@@ -110,7 +117,7 @@ export class AlienBase {
       g.computeBoundingSphere();
       const { center: centre, radius } = g.boundingSphere!;
       const count = g.attributes.position.count;
-      this.parts.push({ hull: [start, count], lamps: [], centre, radius, heat: 0, broken: false });
+      this.parts.push({ hull: [start, count], lamps: [], centre, radius, heat: 0, cracked: false, broken: false });
       start += count;
     }
     this.intact = this.parts.length;
@@ -147,8 +154,9 @@ export class AlienBase {
   }
 
   /**
-   * One hit of the lasers along a ray in the base's frame, in base radii. It breaks the layer it strikes
-   * first; with nothing in the way the energy centre goes off, unless it is spared. Returns null for a miss.
+   * One hit of the lasers along a ray in the base's frame, in base radii. It cracks the layer it strikes
+   * first, or breaks it out if it is cracked there already; with nothing in the way it hits the energy centre,
+   * unless that is spared. Returns null for a miss.
    */
   shoot(ray: THREE.Ray, spareCore: boolean): Hit | null {
     const point = new THREE.Vector3(), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
@@ -174,25 +182,33 @@ export class AlienBase {
     }
     if (struck.length === 0) {
       if (core === Infinity) return null;
-      return { distance: core, broke: false, destroyed: !spareCore };
+      return { distance: core, broke: false, destroyed: !spareCore && ++this.coreHits >= CORE_HITS };
     }
     const first = struck.reduce((x, y) => (y.distance < x.distance ? y : x));
     const spot = ray.at(first.distance, new THREE.Vector3());
     const middle = -ray.origin.dot(ray.direction);
+    const broke = first.part.cracked;
+    const damage = (part: Part) => (broke ? this.breakOff(part) : this.crack(part));
     for (const { part, distance, layer } of struck) {
       // Not those on the far side, unless the beam gets there first.
-      if (part === first.part || (layer === first.layer && (distance < middle || first.distance >= middle))) this.breakOff(part);
+      if (part === first.part || (layer === first.layer && (distance < middle || first.distance >= middle))) damage(part);
     }
     for (const part of this.parts) {
       if (part.broken || layerAt(part.centre) !== first.layer) continue;
       const d = part.centre.distanceTo(spot);
-      if (d < BLAST_RADIUS) this.breakOff(part);
+      if (d < BLAST_RADIUS) damage(part);
       else if (d < SCORCH_RADIUS) {
         part.heat = Math.max(part.heat, 0.75);
         this.writeState(part);
       }
     }
-    return { distance: first.distance, broke: true, destroyed: false };
+    return { distance: first.distance, broke, destroyed: false };
+  }
+
+  private crack(part: Part): void {
+    part.cracked = true;
+    part.heat = Math.max(part.heat, CRACK_HEAT);
+    this.writeState(part);
   }
 
   private breakOff(part: Part): void {
