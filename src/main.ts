@@ -9,6 +9,7 @@ import { Lasers } from './lasers';
 import { EngineSound } from './sound';
 import { PATH_CAPACITY } from './guidance';
 import { engineAcceleration, pushAcceleration, STEP_SECONDS, tooHeavy } from './reach';
+import { fitSky, starrySky } from './sky';
 import { surfaceMaterial } from './surface';
 import { aimLasers, Detector, Explosion, impactSprite, inTheWay } from './base';
 import { BaseLasers } from './baseLasers';
@@ -141,6 +142,8 @@ const bodiesNow: Body[] = !loaded ? bodies : bodies.map((b, i) => {
 /** The random looks of the bodies and designs of the bases come from this seed, so that a loaded game has the same. */
 const seed = loaded?.seed ?? Math.floor(Math.random() * 2 ** 32);
 const looks = seededRandom(seed);
+/** Makes the sky's seed differ from that of the looks: with its own numbers it leaves the looks of older saved games as they were. */
+const SKY_SEED = 0x5afe5717;
 // The simulation runs PREDICTION_SECONDS ahead; the ephemeris holds the bodies' positions until then.
 const ephemeris = new Ephemeris(
   NBody.of(bodiesNow),
@@ -269,6 +272,8 @@ function layoutMonitors(): void {
 }
 layoutMonitors();
 
+const sky = starrySky(seededRandom((seed ^ SKY_SEED) >>> 0));
+scene.add(sky);
 scene.add(new THREE.AmbientLight(0xffffff, 0.08));
 // Fine enough that the horizon stays round with the ship close above a surface.
 const sphere = new THREE.SphereGeometry(1, 128, 64);
@@ -1381,10 +1386,12 @@ function updateCrosshair(): void {
 function render(): void {
   const W = window.innerWidth, H = window.innerHeight;
   fitMeshes(camera, H);
+  fitSky(sky, false);
   renderer.setViewport(0, 0, W, H);
   renderer.setScissor(0, 0, W, H);
   renderer.render(scene, camera);
   updateCrosshair();
+  fitSky(sky, true);
   for (const { camera: monitorCamera, rect } of monitors) {
     // WebGL counts y from the bottom.
     const y = H - rect.top - rect.height;
