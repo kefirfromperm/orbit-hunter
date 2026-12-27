@@ -250,15 +250,15 @@ const METALS = [
   'Vanadium', 'Niobium', 'Tantalum', 'Molybdenum', 'Zirconium', 'Hafnium', 'Rhenium', 'Ruthenium', 'Beryllium',
   'Copper', 'Silver', 'Gold', 'Iron', 'Zinc', 'Bismuth', 'Uranium', 'Thorium',
 ];
-const shuffled = <T>(items: T[]): T[] =>
-  items.map((item) => ({ item, rank: Math.random() })).sort((a, b) => a.rank - b.rank).map(({ item }) => item);
+const shuffled = <T>(items: T[], rng: () => number): T[] =>
+  items.map((item) => ({ item, rank: rng() })).sort((a, b) => a.rank - b.rank).map(({ item }) => item);
 
 /**
  * Some alien bases, of different designs as long as there are enough of them, each named after its
- * design and a metal of its own: "Torus Titanium".
+ * design and a metal of its own: "Torus Titanium". rng gives the random numbers they are picked by.
  */
-export function createBases(count: number): { name: string; alien: AlienBase }[] {
-  const order = shuffled(DESIGNS), metals = shuffled(METALS);
+export function createBases(count: number, rng: () => number = Math.random): { name: string; alien: AlienBase }[] {
+  const order = shuffled(DESIGNS, rng), metals = shuffled(METALS, rng);
   return Array.from({ length: count }, (_, k) => {
     const [type, design] = order[k % order.length];
     return { name: `${type} ${metals[k % metals.length]}`, alien: design() };

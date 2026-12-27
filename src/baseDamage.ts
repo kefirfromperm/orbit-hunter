@@ -16,6 +16,8 @@ const OUTER_LAYER = 0.65;
 const CORE_HITS = 2;
 /** How brightly cracked parts glow, 0..1. */
 const CRACK_HEAT = 0.9;
+/** And those only scorched. */
+const SCORCH_HEAT = 0.75;
 /** Two hits break the parts of their layer along the beam, and those with their centres this near, in base radii; others up to the second are left glowing. */
 const BLAST_RADIUS = 0.36;
 const SCORCH_RADIUS = 0.55;
@@ -28,6 +30,8 @@ const GUN_COLOR = 0xb45cff;
 /** How fast parts drift off, base radii per second: broken off by the lasers, and blown off in the explosion. */
 const DRIFT_SPEED = 0.25;
 const BLAST_SPEED = 1.6;
+/** Seconds after which a part broken off is gone, shrunk to nothing. */
+const PART_SECONDS = 9;
 
 /** Shader code that takes a point or a normal of a part to where the part is now. */
 const PART_SHADER = `
@@ -46,7 +50,7 @@ const PART_SHADER = `
   vec3 partAt(vec3 v) {
     float age = partAge();
     vec3 away = normalize(partCentre + 0.25 * sin(partCentre.zxy * 43.0) + 0.001);
-    return partCentre + away * age * partSpeed + partTurn(v - partCentre) * (1.0 - smoothstep(5.0, 9.0, age));
+    return partCentre + away * age * partSpeed + partTurn(v - partCentre) * (1.0 - smoothstep(5.0, ${PART_SECONDS.toFixed(1)}, age));
   }
   void setPart() {
     vBroken = partState.y < 0.0 ? 0.0 : 1.0;
@@ -92,6 +96,14 @@ export interface Hit {
   distance: number;
   broke: boolean;
   destroyed: boolean;
+}
+
+/** What has been done to a base, to be saved. */
+export interface BaseDamage {
+  destroyed: boolean;
+  coreHits: number;
+  /** A digit per part: 0 whole, 1 scorched, 2 cracked, 3 broken off. */
+  parts: string;
 }
 
 /** A laser of the base: its muzzle, in the base's frame, in base radii, and whether the part it is mounted on is still there. */
@@ -214,12 +226,14 @@ export class AlienBase {
       if (part.broken || layerAt(part.centre) !== first.layer) continue;
       const d = part.centre.distanceTo(spot);
       if (d < BLAST_RADIUS) damage(part);
-      else if (d < SCORCH_RADIUS) {
-        part.heat = Math.max(part.heat, 0.75);
-        this.writeState(part);
-      }
+      else if (d < SCORCH_RADIUS) this.scorch(part);
     }
     return { distance: first.distance, broke, destroyed: false };
+  }
+
+  private scorch(part: Part): void {
+    part.heat = Math.max(part.heat, SCORCH_HEAT);
+    this.writeState(part);
   }
 
   private crack(part: Part): void {
@@ -232,6 +246,24 @@ export class AlienBase {
     part.broken = true;
     this.intact--;
     this.writeState(part);
+  }
+
+  get damage(): BaseDamage {
+    const parts = this.parts.map(({ heat, cracked, broken }) => (broken ? 3 : cracked ? 2 : heat > 0 ? 1 : 0)).join('');
+    return { destroyed: !this.core[0].visible, coreHits: this.coreHits, parts };
+  }
+
+  /** Does saved damage to a base still whole. What was broken off is long gone. */
+  restore({ destroyed, coreHits, parts }: BaseDamage): void {
+    if (parts.length !== this.total) throw new Error(`The saved base has ${parts.length} parts, not ${this.total}`);
+    this.coreHits = coreHits;
+    this.parts.forEach((part, i) => {
+      if (parts[i] === '3') this.breakOff(part);
+      else if (parts[i] === '2') this.crack(part);
+      else if (parts[i] === '1') this.scorch(part);
+    });
+    if (destroyed) this.blowUp();
+    this.time.value += PART_SECONDS;
   }
 
   /** The energy centre goes off: it is gone, and every part left flies off. */

@@ -15,6 +15,7 @@ import { BaseLasers } from './baseLasers';
 import type { AlienBase } from './baseDamage';
 import { createBases } from './baseDesigns';
 import { Path, SAMPLE_STEPS, sampleCapacity, sampleStep, type PathStyle } from './trajectory';
+import { deleteGame, loadGame, savedGames, saveGame, seededRandom, takeLoadedGame, type SaveEntry } from './save';
 import type { Setup } from './worker';
 import { GuidanceClient, PathPredictor } from './workers';
 import terminalFont from './fonts/VT323-Regular.woff?inline';
@@ -101,6 +102,8 @@ const PORTRAIT_FOV = 30;
 const EARTH_MASS = 3.00349e-6;
 const M_S2_PER_AU_YEAR2 = (KM_PER_AU * 1000) / (365.25 * 86400) ** 2;
 const STANDARD_GRAVITY = 9.80665;
+/** How long a notice stays, seconds. */
+const NOTICE_SECONDS = 4;
 
 /** Tells when something done only every so many seconds of real time is due, however fast the frames come. */
 class Timer {
@@ -125,11 +128,22 @@ class Timer {
   }
 }
 
-const system = generateSystem();
+/** The saved game to go on with, or null to start a new one. */
+const loaded = takeLoadedGame();
+const system = loaded?.system ?? generateSystem();
+/** Their pos and vel are those at the start of the game: the ephemeris knows where they are now. */
 const { bodies } = system;
+/** The bodies as they are when the page loads: a loaded game goes on from there. */
+const bodiesNow: Body[] = !loaded ? bodies : bodies.map((b, i) => {
+  const at = (all: number[]): [number, number, number] => [all[3 * i], all[3 * i + 1], all[3 * i + 2]];
+  return { ...b, pos: at(loaded.pos), vel: at(loaded.vel) };
+});
+/** The random looks of the bodies and designs of the bases come from this seed, so that a loaded game has the same. */
+const seed = loaded?.seed ?? Math.floor(Math.random() * 2 ** 32);
+const looks = seededRandom(seed);
 // The simulation runs PREDICTION_SECONDS ahead; the ephemeris holds the bodies' positions until then.
 const ephemeris = new Ephemeris(
-  NBody.of(bodies),
+  NBody.of(bodiesNow),
   system.dt,
   Math.round(PREDICTION_SECONDS / STEP_SECONDS),
 );
@@ -146,10 +160,12 @@ ship.orientation.setFromRotationMatrix(
   new THREE.Matrix4().lookAt(start, new THREE.Vector3(), new THREE.Vector3(0, 1, 0)),
 );
 
+if (loaded) ship.restore(loaded.ship);
+
 // The heavy calculations, in web workers.
 const setup: Setup = {
   type: 'setup',
-  bodies,
+  bodies: bodiesNow,
   dt: system.dt,
   length: ephemeris.length,
   guideLength: Math.round(GUIDANCE_SECONDS / STEP_SECONDS),
@@ -260,14 +276,14 @@ const sphere = new THREE.SphereGeometry(1, 128, 64);
 const starLight = (star: Body) =>
   new THREE.PointLight(new THREE.Color(star.color).lerp(new THREE.Color(0xffffff), 0.7), 3.3, 0, 0);
 const baseIndices = bodies.flatMap((b, i) => (b.kind === 'base' ? [i] : []));
-const alienBases = createBases(baseIndices.length).map(({ name, alien }, k) => {
+const alienBases = createBases(baseIndices.length, looks).map(({ name, alien }, k) => {
   bodies[baseIndices[k]].name = name;
   return alien;
 });
 const meshes = bodies.map((b, i) => {
-  const mesh = b.kind === 'base' ? alienBases[baseIndices.indexOf(i)].mesh : new THREE.Mesh(sphere, surfaceMaterial(b));
+  const mesh = b.kind === 'base' ? alienBases[baseIndices.indexOf(i)].mesh : new THREE.Mesh(sphere, surfaceMaterial(b, looks));
   if (b.kind === 'star') mesh.add(starLight(b));
-  const rings = planetRings(bodies, i);
+  const rings = planetRings(bodies, i, looks);
   if (rings) mesh.add(rings);
   scene.add(mesh);
   return mesh;
@@ -306,7 +322,9 @@ const bases: BaseState[] = baseIndices.map((index, k) => {
   const detector = new Detector(start.length());
   const lasers = new BaseLasers(alienBases[k].guns, bodies[index].radius);
   scene.add(detector.mesh, lasers.group);
-  return { index, alien: alienBases[k], detector, lasers, behind: -1, signal: false, located: false, sees: false, destroyed: false };
+  const damage = loaded?.bases[k];
+  if (damage) alienBases[k].restore(damage);
+  return { index, alien: alienBases[k], detector, lasers, behind: -1, signal: false, located: false, sees: false, destroyed: damage?.destroyed ?? false };
 });
 /** The base at an index of the bodies; undefined for other bodies. */
 const baseAt = (i: number): BaseState | undefined => bases[baseIndices.indexOf(i)];
@@ -699,7 +717,7 @@ function updateHud(): void {
     `pitch  ${degPerSecond(w.x)}\n` +
     `yaw    ${degPerSecond(w.y)}\n` +
     `roll   ${degPerSecond(w.z)}${AUTOPILOT_LABEL[ship.autopilot]}\n` +
-    `time   ${paused ? '   paused' : `x${timeWarp}`.padStart(9)}      (${helpShown ? 'H closes help' : paused ? 'P resumes' : '+ and - change, P pauses'})\n` +
+    `time   ${paused ? '   paused' : `x${timeWarp}`.padStart(9)}      (${helpShown ? 'H closes help' : savesShown ? 'Esc closes the list' : paused ? 'P resumes' : '+ and - change, P pauses'})\n` +
     `detector  ${baseStatus()}\n` +
     `<span class="hint">${selected === null ? 'click a body to fly to it' : 'Esc drops the target'}, H shows help</span>`;
 }
@@ -953,6 +971,7 @@ function lose(cause: string): void {
   updateGuide();
   sound.crash();
   gameOver.querySelector('.cause')!.textContent = cause;
+  gameOver.querySelector<HTMLElement>('.saved')!.style.display = savedGames().length > 0 ? '' : 'none';
   gameOver.style.display = '';
   document.getElementById('crosshair')!.style.display = 'none';
 }
@@ -971,22 +990,127 @@ window.addEventListener('resize', () => {
 // direction of motion and End against it, each then letting go. LETTER_KEYS do the same with the left
 // hand steering and the right one on the engine and the lasers. M mutes the sounds, T
 // hides and shows the bodies' paths. + and - speed time up and slow it down: x1, x2, x4, x8.
-// P pauses the game and resumes it. H shows the help, which pauses the game too, and H or Esc closes it. After a crash or a win, Enter starts a new game in a new star system.
+// P pauses the game and resumes it. F2 saves it and F9 lists the saved games, which pauses the game too. H shows the help, which pauses the game too, and H or Esc closes it. After a crash or a win, Enter starts a new game in a new star system.
 const sound = new EngineSound();
 let timeWarp = TIME_WARPS[0];
 /** Whether the player paused the game with P. It stays so when the help is closed. */
 let pausedByPlayer = false;
 let helpShown = false;
-/** Whether time stands still, for either reason. */
+/** Whether the list of the saved games is shown. */
+let savesShown = false;
+/** Whether time stands still, for any of these reasons. */
 let paused = false;
 const pausedBanner = document.getElementById('paused')!;
 const help = document.getElementById('help')!;
+const savesBox = document.getElementById('saves')!;
 function updatePause(): void {
-  paused = pausedByPlayer || helpShown;
-  pausedBanner.style.display = pausedByPlayer && !helpShown && !ended ? '' : 'none';
+  paused = pausedByPlayer || helpShown || savesShown;
+  pausedBanner.style.display = pausedByPlayer && !helpShown && !savesShown && !ended ? '' : 'none';
   help.style.display = helpShown ? '' : 'none';
+  savesBox.style.display = savesShown ? '' : 'none';
   updateHud();
 }
+
+const notice = document.getElementById('notice')!;
+let noticeTimer = 0;
+/** Tells the player something for a few seconds. */
+function notify(text: string): void {
+  notice.textContent = text;
+  notice.style.display = '';
+  clearTimeout(noticeTimer);
+  noticeTimer = window.setTimeout(() => (notice.style.display = 'none'), 1000 * NOTICE_SECONDS);
+}
+
+function save(): void {
+  // Once the last base is hit the game is won, though that is still blowing up.
+  if (ended || allDestroyed()) {
+    notify('The game is over: nothing to save');
+    return;
+  }
+  const now = ephemeris.offset(0);
+  const saved = saveGame({
+    system, seed, timeWarp, selected,
+    pos: [...ephemeris.positions.subarray(now, now + 3 * bodies.length)],
+    vel: [...ephemeris.velocity],
+    ship: ship.save(),
+    bases: bases.map((base) => base.alien.damage),
+  });
+  notify(saved ? 'Game saved: F9 lists the saved games' : 'The browser did not let the game be saved');
+}
+
+/** The list of the saved games, the one chosen in it, and whether Delete was pressed once on that. */
+const savesList = savesBox.querySelector<HTMLElement>('.list')!, savesHint = savesBox.querySelector<HTMLElement>('.hint')!;
+let saves: SaveEntry[] = [];
+let chosen = 0;
+let deleting = false;
+
+function showSaves(shown: boolean): void {
+  if (shown) {
+    saves = savedGames();
+    if (saves.length === 0) {
+      notify('No saved games');
+      return;
+    }
+    helpShown = false;
+  }
+  savesShown = shown;
+  updatePause();
+  if (shown) chooseSave(0);
+}
+
+/** Chooses a game in the list, and draws the list. */
+function chooseSave(i: number): void {
+  chosen = THREE.MathUtils.clamp(i, 0, saves.length - 1);
+  deleting = false;
+  savesList.replaceChildren(...saves.map(({ name, basesLeft, bases }, k) => {
+    const row = document.createElement('div'), left = document.createElement('span');
+    row.classList.toggle('chosen', k === chosen);
+    left.textContent = `${basesLeft} of ${bases} bases left`;
+    row.append(name, left);
+    row.addEventListener('click', () => loadSave(k));
+    return row;
+  }));
+  savesList.children[chosen].scrollIntoView({ block: 'nearest' });
+  updateSavesHint();
+}
+
+function updateSavesHint(): void {
+  savesHint.textContent = deleting ? 'Press Del again to delete this game for good'
+    : 'Up and Down choose, Enter or a click loads, Del deletes, Esc closes';
+  savesHint.classList.toggle('warn', deleting);
+}
+
+function loadSave(i: number): void {
+  if (!loadGame(saves[i].key)) notify('This game cannot be loaded');
+}
+
+/** A key pressed while the list is shown. */
+function savesKey(e: KeyboardEvent): void {
+  // The browser's own shortcuts.
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  e.preventDefault();
+  const key = LETTER_KEYS.get(e.code) ?? e.key;
+  if (key === 'ArrowUp' || key === 'ArrowDown') {
+    chooseSave(chosen + (key === 'ArrowUp' ? -1 : 1));
+  } else if (e.repeat) {
+    return;
+  } else if (e.key === 'Escape' || e.code === 'F9') {
+    showSaves(false);
+  } else if (e.key === 'Enter') {
+    loadSave(chosen);
+  } else if (e.key === 'Delete') {
+    if (!deleting) {
+      deleting = true;
+      updateSavesHint();
+      return;
+    }
+    deleteGame(saves[chosen].key);
+    saves.splice(chosen, 1);
+    if (saves.length > 0) chooseSave(chosen);
+    else showSaves(false);
+  }
+}
+
 const FASTER_KEYS = new Set(['Equal', 'NumpadAdd']);
 const SLOWER_KEYS = new Set(['Minus', 'NumpadSubtract']);
 /** The control keys held down: which physical key (its code), and what it does, as in CONTROL_KEYS. */
@@ -1035,6 +1159,10 @@ const CONTROL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
 const AUTOPILOT_KEYS = new Map<string, Autopilot>([['Home', 'prograde'], ['End', 'retrograde']]);
 window.addEventListener('keydown', (e) => {
   sound.unlock();
+  if (savesShown) {
+    savesKey(e);
+    return;
+  }
   if (e.code === 'KeyM') {
     if (!e.repeat) sound.toggleMute();
     return;
@@ -1054,6 +1182,14 @@ window.addEventListener('keydown', (e) => {
       helpShown = !helpShown;
       updatePause();
     }
+    return;
+  }
+  if (e.code === 'F2' || e.code === 'F9') {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    if (e.code === 'F2') save();
+    else showSaves(true);
     return;
   }
   if (e.key === 'Escape') {
@@ -1461,6 +1597,17 @@ function updatePanel(): void {
     `apo      ${apoapsis === Infinity ? '∞ (escape)' : `${formatDistance(apoapsis - body.radius)} up`}`,
   );
   panelInfo.innerHTML = lines.join('\n');
+}
+
+if (loaded) {
+  // It waits for the player, paused, with the bases in sight already there.
+  timeWarp = loaded.timeWarp;
+  updateBases(0, false);
+  select(loaded.selected);
+  pausedByPlayer = true;
+  updatePause();
+} else if (savedGames().length > 0) {
+  notify('F9 lists the saved games');
 }
 
 /** When the last frame was, milliseconds, and the part of the next step that has passed already. */

@@ -485,7 +485,8 @@ const FRAGMENT_EMISSIVE = /* glsl */ `
 totalEmissiveRadiance += srfGlow;
 `;
 
-const rand = (a: number, b: number) => a + Math.random() * (b - a);
+let random: () => number = Math.random;
+const rand = (a: number, b: number) => a + random() * (b - a);
 /** Each colour of a two-coloured planet covers at least this share of its surface. */
 const MIN_COLOR_SHARE = 0.3;
 const WHITE = new THREE.Color(1, 1, 1);
@@ -507,7 +508,7 @@ const longitude = (k: number) => (k === 0 ? rand(-1.2, 1.2) : rand(0, 2 * Math.P
 const NO_ICE = 2;
 /** Picks where the ice of a rocky body starts: see uIceEdge. */
 function iceEdge(body: Body): number {
-  const kind = Math.random();
+  const kind = random();
   if (body.kind === 'planet') {
     // The dayside is hotter than the mean, so only cooler planets can be icy all over.
     if (kind < 0.15 && body.temperature < 1100) return -1;
@@ -555,7 +556,7 @@ interface Contrast {
 const OWN_HUE_CHANCE = 0.12;
 function randomContrast(giant: boolean): Contrast {
   // Few shades get a hue of their own, so most bodies are of one main colour.
-  const hue = () => (Math.random() < OWN_HUE_CHANCE ? rand(0.08, 0.35) * (Math.random() < 0.5 ? -1 : 1) : rand(-0.04, 0.04));
+  const hue = () => (random() < OWN_HUE_CHANCE ? rand(0.08, 0.35) * (random() < 0.5 ? -1 : 1) : rand(-0.04, 0.04));
   return {
     lowHue: hue(),
     highHue: hue(),
@@ -592,10 +593,11 @@ function shades(color: number, contrast: Contrast, giant: boolean): [THREE.Color
   return [low.multiplyScalar(dark), base, high.lerp(WHITE, contrast.high)];
 }
 const randomColor = (saturation: number, lightness: number) =>
-  new THREE.Color().setHSL(Math.random(), saturation, lightness, THREE.SRGBColorSpace);
+  new THREE.Color().setHSL(random(), saturation, lightness, THREE.SRGBColorSpace);
 
-/** The material a body is drawn with: stars glow evenly, planets and moons get a surface. */
-export function surfaceMaterial(body: Body): THREE.Material {
+/** The material a body is drawn with: stars glow evenly, planets and moons get a surface, made up from the random numbers of rng. */
+export function surfaceMaterial(body: Body, rng: () => number = Math.random): THREE.Material {
+  random = rng;
   if (body.kind === 'star') return new THREE.MeshBasicMaterial({ color: body.color });
 
   const giant = isGiant(body);
@@ -624,7 +626,7 @@ export function surfaceMaterial(body: Body): THREE.Material {
     uTurbulence: { value: Math.exp(rand(Math.log(0.4), Math.log(2.2))) },
     uTerrain: { value: Math.exp(rand(Math.log(0.6), Math.log(2.5))) },
     // Sulphur red like Io's, or another colour.
-    uFallout: { value: Math.random() < 0.4 ? new THREE.Color(0xcd6545) : randomColor(0.5, 0.55) },
+    uFallout: { value: random() < 0.4 ? new THREE.Color(0xcd6545) : randomColor(0.5, 0.55) },
     uBands: { value: Math.exp(rand(Math.log(2.5), Math.log(16))) },
     uStorms: { value: none(MAX_STORMS) },
     uStormColors: { value: Array.from({ length: MAX_STORMS }, () => new THREE.Color()) },
@@ -635,7 +637,7 @@ export function surfaceMaterial(body: Body): THREE.Material {
   };
   if (body.kind === 'moon') {
     uniforms.uCraters.value = rand(0.6, 0.9);
-    uniforms.uMaria.value = Math.random() < 0.6 ? rand(0.3, 1) : 0;
+    uniforms.uMaria.value = random() < 0.6 ? rand(0.3, 1) : 0;
     uniforms.uRelief.value = rand(1, 2);
   } else if (!giant) {
     // Molten rock fills old craters: hotter planets keep fewer.
@@ -644,35 +646,35 @@ export function surfaceMaterial(body: Body): THREE.Material {
     uniforms.uRelief.value = rand(0.5, 1.8);
   } else {
     // Often one great storm, like Jupiter's red spot, and always some small ones, mostly white.
-    const great = Math.random() < 0.65;
+    const great = random() < 0.65;
     const count = Math.floor(rand(3, MAX_STORMS + 1));
     for (let k = 0; k < count; k++) {
       const isGreat = great && k === 0;
-      const lat = isGreat ? rand(0.2, 0.5) * (Math.random() < 0.5 ? -1 : 1) : rand(-0.9, 0.9);
+      const lat = isGreat ? rand(0.2, 0.5) * (random() < 0.5 ? -1 : 1) : rand(-0.9, 0.9);
       const size = isGreat ? rand(0.18, 0.3) : rand(0.03, 0.08);
       uniforms.uStorms.value[k].copy(direction(lat, longitude(k), size));
       uniforms.uStormColors.value[k] = isGreat
-        ? Math.random() < 0.4 ? mid.clone().lerp(new THREE.Color(0xd9583a), 0.65) : randomColor(0.5, rand(0.35, 0.75))
-        : Math.random() < 0.75 ? high.clone().lerp(WHITE, 0.5) : low.clone();
+        ? random() < 0.4 ? mid.clone().lerp(new THREE.Color(0xd9583a), 0.65) : randomColor(0.5, rand(0.35, 0.75))
+        : random() < 0.75 ? high.clone().lerp(WHITE, 0.5) : low.clone();
       if (isGreat) paleGreen(uniforms.uStormColors.value[k]);
     }
   }
   // An ice shell buries whatever relief the rock has.
   if (!giant && uniforms.uIceEdge.value >= 0) {
     const planet = body.kind === 'planet';
-    if (Math.random() < (planet ? 0.65 : 0.3)) {
-      uniforms.uEruption.value = Math.random() < 0.6 ? 1 : 0;
+    if (random() < (planet ? 0.65 : 0.3)) {
+      uniforms.uEruption.value = random() < 0.6 ? 1 : 0;
       const count = Math.floor(rand(1, MAX_VOLCANOES + 1));
       for (let k = 0; k < count; k++) {
         uniforms.uVolcanoes.value[k].copy(direction(Math.asin(rand(-0.9, 0.9)), longitude(k), rand(0.1, 0.28)));
       }
     }
-    if (Math.random() < (planet ? 0.6 : 0.2)) {
+    if (random() < (planet ? 0.6 : 0.2)) {
       const count = Math.floor(rand(1, MAX_CANYONS + 1));
       for (let k = 0; k < count; k++) {
         const middle = direction(Math.asin(rand(-0.7, 0.7)), longitude(k), rand(0.35, 0.8));
         const m = new THREE.Vector3(middle.x, middle.y, middle.z);
-        const pole = new THREE.Vector3().randomDirection().cross(m).normalize();
+        const pole = new THREE.Vector3().setFromSphericalCoords(1, Math.acos(rand(-1, 1)), rand(0, 2 * Math.PI)).cross(m).normalize();
         uniforms.uCanyons.value[k].copy(middle);
         uniforms.uCanyonPoles.value[k].set(pole.x, pole.y, pole.z, rand(0.03, 0.07));
       }

@@ -26,7 +26,8 @@ const TILT = [15, 35];
 const PROFILE_SIZE = 512;
 const SEGMENTS = 256;
 
-const rand = (a: number, b: number) => a + Math.random() * (b - a);
+let random: () => number = Math.random;
+const rand = (a: number, b: number) => a + random() * (b - a);
 
 const VERTEX_PARS = /* glsl */ `
 varying vec3 vRingPos;
@@ -91,11 +92,12 @@ function bandProfile(base: THREE.Color): THREE.DataTexture {
 
 /**
  * Rings for the body at index i of bodies, or null if it gets none. They stay clear of the
- * planet's moons, where those are at the start.
+ * planet's moons, where those are at the start. rng gives the random numbers they are made up from.
  */
-export function planetRings(bodies: Body[], i: number): THREE.Mesh | null {
+export function planetRings(bodies: Body[], i: number, rng: () => number = Math.random): THREE.Mesh | null {
+  random = rng;
   const planet = bodies[i];
-  if (!isGiant(planet) || Math.random() >= RING_CHANCE) return null;
+  if (!isGiant(planet) || random() >= RING_CHANCE) return null;
 
   let nearestMoon = Infinity;
   for (const b of bodies) {

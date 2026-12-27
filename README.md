@@ -18,6 +18,8 @@ star system every game, find the alien bases and destroy them.
 
 Touching any planet, moon or star is a crash. Destroy all the bases to win.
 
+Saved games are kept in your browser, named after the stars and the time. A loaded game starts paused.
+
 ## Controls
 
 | Keys | or | |
@@ -33,6 +35,8 @@ Touching any planet, moon or star is a crash. Destroy all the bases to win.
 | Esc | | drop the target |
 | + - | | speed time up, slow it down |
 | P | | pause |
+| F2 | | save the game |
+| F9 | | saved games: load or delete one |
 | T | | show or hide the paths of the bodies |
 | M | | sound on or off |
 | H | | help |

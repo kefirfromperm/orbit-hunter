@@ -145,13 +145,26 @@
       }
       #paused h2 { margin: 0; font-size: 48px; line-height: 48px; letter-spacing: 0.2em; }
       #paused .hint { opacity: 0.7; }
+      #notice {
+        position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); pointer-events: none;
+        padding: 6px 20px; white-space: nowrap;
+        background: rgba(0, 0, 0, 0.6); color: #cfe3ff;
+      }
       /* Above the labels, which are added to the page later, and it keeps clicks from what it covers. */
-      #help {
+      #help, #saves {
         position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 1;
         box-sizing: border-box; max-width: 100vw; max-height: 100vh; overflow: auto;
         padding: 20px 32px; background: rgba(0, 0, 0, 0.9); outline: 1px solid rgba(207, 227, 255, 0.5);
         color: #cfe3ff;
       }
+      #saves h2 { margin: 0 0 12px; text-align: center; font-size: 32px; line-height: 32px; letter-spacing: 0.1em; }
+      #saves .list { max-height: 60vh; overflow: auto; margin-bottom: 12px; }
+      #saves .list div { display: flex; justify-content: space-between; gap: 32px; padding: 3px 10px; white-space: nowrap; cursor: pointer; }
+      #saves .list div:hover { background: rgba(207, 227, 255, 0.12); }
+      #saves .list .chosen { background: rgba(125, 255, 154, 0.2); color: #7dff9a; }
+      #saves .list span { opacity: 0.7; }
+      #saves .hint { text-align: center; opacity: 0.7; }
+      #saves .hint.warn { color: #ff6e5a; opacity: 1; }
       #help h1 { margin: 0 0 8px; text-align: center; font-size: 48px; line-height: 48px; letter-spacing: 0.1em; }
       #help p { margin: 0 0 12px; text-align: center; }
       #help table { margin: 0 auto 12px; border-spacing: 0; }
@@ -186,6 +199,12 @@
       <h2>PAUSED</h2>
       <div class="hint">Press P to resume</div>
     </div>
+    <div id="saves" style="display: none">
+      <h2>SAVED GAMES</h2>
+      <div class="list"></div>
+      <div class="hint"></div>
+    </div>
+    <div id="notice" style="display: none"></div>
     <div id="help" style="display: none">
       <h1>ORBIT HUNTER</h1>
       <p>Find the alien bases and destroy them all.<br />Click a body or its label to fly to it, and follow the orders at the top.</p>
@@ -205,6 +224,8 @@
         <tr><td colspan="2">Esc</td><td>drop the target</td></tr>
         <tr><td colspan="2">+ -</td><td>speed time up, slow it down</td></tr>
         <tr><td colspan="2">P</td><td>pause</td></tr>
+        <tr><td colspan="2">F2</td><td>save the game</td></tr>
+        <tr><td colspan="2">F9</td><td>saved games: load or delete one</td></tr>
         <tr><td colspan="2">T</td><td>show or hide the paths of the bodies</td></tr>
         <tr><td colspan="2">M</td><td>sound on or off</td></tr>
       </table>
@@ -214,6 +235,7 @@
       <h2>GAME OVER</h2>
       <div class="cause"></div>
       <div class="hint">Press Enter to fly again</div>
+      <div class="hint saved" style="display: none">Press F9 to load a saved game</div>
     </div>
     <script src="dist/main.js"></script>
   </body>

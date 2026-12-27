@@ -32,6 +32,17 @@ export interface ShipInput extends RotationInput {
  */
 export type Autopilot = 'off' | 'stop' | 'prograde' | 'retrograde';
 
+/** The ship's state, to be saved. */
+export interface ShipSave {
+  pos: number[];
+  vel: number[];
+  /** x, y, z, w. */
+  orientation: number[];
+  /** In clicks: pitch, yaw, roll. */
+  spin: number[];
+  autopilot: Autopilot;
+}
+
 /**
  * A massless spaceship: gravity of every body acts on it, it acts on none. Its main axis is its
  * local -z, the direction the cockpit looks in and the engine pushes towards.
@@ -75,6 +86,22 @@ export class Ship {
     this.stepSeconds = stepSeconds;
     this.click = ANGULAR_ACCELERATION * stepSeconds;
     this.push = push;
+  }
+
+  save(): ShipSave {
+    return {
+      pos: [...this.pos], vel: [...this.vel], orientation: this.orientation.toArray(),
+      spin: [...this.spin], autopilot: this.autopilot,
+    };
+  }
+
+  restore({ pos, vel, orientation, spin, autopilot }: ShipSave): void {
+    this.pos.set(pos);
+    this.vel.set(vel);
+    this.orientation.fromArray(orientation);
+    for (let k = 0; k < 3; k++) this.spin[k] = spin[k];
+    this.angularVelocity.fromArray(spin).multiplyScalar(this.click);
+    this.autopilot = autopilot;
   }
 
   /**
