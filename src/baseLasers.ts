@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import type { Gun } from './baseDamage';
 
-// The lasers of an alien base, mounted on its outer layer: those shot off with it fire no more. The base only
-// sees the ship by the glow of its reactor at work, that is while the main engine or the lasers of the ship are on,
-// but goes on firing a little after that. It aims badly: from afar it hardly ever hits.
+// The lasers of an alien base, mounted on its outer layer: those shot off with it fire no more. From afar
+// the base only sees the ship by the glow of its reactor at work, that is while the main engine or the lasers of the
+// ship are on; from close by it always sees it. It goes on firing a little after it has lost the ship. It aims badly:
+// from afar it hardly ever hits.
 
 const KM_PER_AU = 149597870.7;
 

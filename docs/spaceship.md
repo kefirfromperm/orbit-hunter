@@ -101,9 +101,10 @@ key of the other does nothing until the first is released.
   spot: the first cracks it, the second breaks it out. Two open the outer layer, two more the middle one, and two
   on the energy centre set it off, like a hydrogen bomb. Where a base is open to its energy centre, two are enough.
 - The bases fire back with 12 lasers each, mounted on the outer layer and shot off with it. Those facing the ship
-  fire about 36 pulses a second together. A base only sees the ship while its main engine or lasers work, with
-  nothing in the way, within 1,000,000 km. It takes 1.5 seconds to turn its lasers to the ship before it opens fire,
-  and goes on firing for a second after it has lost the ship. The maneuvering thrusters do not give the ship away.
+  fire about 36 pulses a second together. A base sees the ship within 1,000,000 km while its main engine or
+  lasers work, and closer than 1000 km always, as long as nothing is in the way. It takes 1.5 seconds
+  to turn its lasers to the ship before it opens fire, and goes on firing for a second after it has lost the
+  ship. The maneuvering thrusters do not give the ship away from farther off.
   The bases aim to within 1 degree, and their beams are 2 km wide: from 1000 km they hit a ship they go on seeing
   after 10 seconds on average, from 2000 km after 35, and from afar next to never. One hit destroys the
   ship. See `src/baseLasers.ts`.

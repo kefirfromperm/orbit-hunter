@@ -98,6 +98,8 @@ const BAR_SECONDS = 10;
 const CIRCLE_VISIBLE = 0.8;
 /** An alien base is shown instead of the detector's circle, and its label and caption detail the relative speed, only this close to it, AU. */
 const BASE_SIGHT = 1_000_000 / KM_PER_AU;
+/** Closer than this a base sees the ship even if neither its main engine nor its lasers work, AU. */
+const BASE_CLOSE_SIGHT = 1000 / KM_PER_AU;
 /** Vertical field of view of the portrait of the selected body, degrees. */
 const PORTRAIT_FOV = 30;
 const EARTH_MASS = 3.00349e-6;
@@ -319,7 +321,7 @@ interface BaseState {
   behind: number;
   signal: boolean;
   located: boolean;
-  /** Whether it sees the ship, and so starts firing at it: only while the ship's main engine or lasers work. */
+  /** Whether it sees the ship, and so starts firing at it: while the ship's main engine or lasers work, or within BASE_CLOSE_SIGHT. */
   sees: boolean;
   destroyed: boolean;
 }
@@ -362,7 +364,7 @@ function updateBases(seconds: number, glowing: boolean): void {
     base.signal = !base.destroyed && base.behind < 0;
     if (selected === index && d >= BASE_SIGHT) select(null);
     base.located = base.signal && d < BASE_SIGHT;
-    base.sees = glowing && !ended && base.located;
+    base.sees = (glowing || d < BASE_CLOSE_SIGHT) && !ended && base.located;
     orient(index, pos, now, baseTurn);
     const shot = base.lasers.update(at, baseTurn, base.located && !ended, base.sees, seconds);
     if (shot) sound.laser(true);

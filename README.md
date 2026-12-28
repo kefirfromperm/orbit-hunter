@@ -13,8 +13,8 @@ star system every game, find the alien bases and destroy them.
 2. Click a planet or a moon in a circle to fly to it, and follow the orders at the top of the screen.
    Once you are close enough to a base, the detector locates it: click it to go on to it.
 3. Shoot the base layer by layer, down to its energy centre.
-4. The bases fire back, and one hit destroys your ship. They only see you while your main engine or
-   lasers work, not the maneuvering thrusters.
+4. The bases fire back, and one hit destroys your ship. They see you while your main engine or lasers
+   work, not the maneuvering thrusters; closer than 1000 km they always see you.
 
 Touching any planet, moon or star is a crash. Destroy all the bases to win.
 
